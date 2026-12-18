@@ -13,7 +13,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SR = sfx.SR  # 48000
 
 ev_data = json.load(open(os.path.join(HERE, "events.json")))
-DUR = float(ev_data["dur"])
+plan = json.load(open(os.path.join(HERE, 'edit_v2.json'), encoding='utf-8'))
+DUR = float(plan['duration'])
+if abs(float(ev_data['dur']) - DUR) > 0.04:
+    raise ValueError('Stale events: regenerate using build.sh')
 EV = ev_data.get("ev", [])
 PAUSES = ev_data.get("pauses", [])
 N = int(round(DUR * SR))
@@ -26,15 +29,27 @@ if vo_sr != SR:
     vo_raw = soxr.resample(vo_raw, vo_sr, SR).astype(np.float32)
 
 vo = np.zeros(N, dtype=np.float32)
-copy_n = min(len(vo_raw), N)
-vo[:copy_n] = vo_raw[:copy_n]
+for seg in plan['segments']:
+    src, stop, dst = (round(seg[k]*SR) for k in ('start','end','at'))
+    if stop > len(vo_raw) + round(0.05*SR):
+        raise ValueError('Voiceover is shorter than the edit plan')
+    chunk = vo_raw[src:stop].copy()
+    fade = min(round(0.008*SR),len(chunk)//2)
+    if fade:
+        chunk[:fade] *= np.linspace(0,1,fade,dtype=np.float32)
+        chunk[-fade:] *= np.linspace(1,0,fade,dtype=np.float32)
+    vo[dst:dst+len(chunk)] = chunk
+os.makedirs(os.path.join(HERE,'out'),exist_ok=True)
+sf.write(os.path.join(HERE,'out','voiceover_v2.wav'),vo,SR,subtype='PCM_16')
 vo = sfx.hp(vo, 85)
 vo = sfx.compress(vo, thr=0.14, ratio=2.8, att=0.008, rel=0.09)
 vo = sfx.norm(vo, 0.72)
 
 # 2. Compute smooth voice-activity ducking envelope (for music)
 win = int(0.08 * SR)
-rms = np.sqrt(np.convolve(vo ** 2, np.ones(win) / win, mode="same") + 1e-9)
+power = np.pad(vo.astype(np.float64)**2,(win//2,win-1-win//2))
+cs = np.concatenate(([0.0],np.cumsum(power)))
+rms = np.sqrt(np.maximum(0,(cs[win:]-cs[:-win])/win)+1e-9)
 speech_gate = np.clip((rms - 0.015) / 0.05, 0.0, 1.0)
 duck = 1.0 - 0.62 * speech_gate
 
@@ -90,6 +105,6 @@ mix[:, 0] = sfx.limit(mix[:, 0], ceil=0.92)
 mix[:, 1] = sfx.limit(mix[:, 1], ceil=0.92)
 
 os.makedirs(os.path.join(HERE, "out"), exist_ok=True)
-out_wav = os.path.join(HERE, "out", "mix.wav")
+out_wav = os.path.join(HERE, "out", "mix_v2.wav")
 sf.write(out_wav, mix, SR, subtype="PCM_16")
 print("Wrote", out_wav, f"({len(mix)/SR:.2f}s)")
