@@ -1,0 +1,21 @@
+window.CUES = [
+  { t0: 0.00, t1: 3.93, text: "Nandyal jilla Part 2 tho Day 1 25 pradeshalu complete!" },
+  { t0: 3.93, t1: 8.23, text: "Nava Nandulu, Ahobilam, Yaganti, 150 ft Belum Caves..." },
+  { t0: 8.23, t1: 11.51, text: "Ee route lo migilina 17 adbhutalu cover avtayi!" },
+  { t0: 11.51, t1: 14.61, text: "Modata Rollapadu lo blackbuck-lu choosi," },
+  { t0: 14.61, t1: 18.73, text: "Nandyal chuttu 15 km lo 9 Nava Nandula yatra..." },
+  { t0: 18.73, t1: 21.77, text: "Madhyalo addamla Mahanandi Pushkarini darshanam!" },
+  { t0: 21.77, t1: 26.67, text: "Allagadda Nallamala lo Diguva Ahobilam aalayam," },
+  { t0: 26.67, t1: 28.29, text: "Eguva Ahobilam konda guha..." },
+  { t0: 28.29, t1: 31.72, text: "Aakasamantha nitaruga Ugra Sthambham shikharam!" },
+  { t0: 31.72, t1: 36.29, text: "Banaganapalle lo 16th-c. Nandavaram Chowdeswari Devi," },
+  { t0: 36.29, t1: 41.09, text: "14 km lo Erramala lo Vijayanagara Yaganti," },
+  { t0: 41.09, t1: 43.76, text: "3 guhalu, bhaktula vishwasamaina Nandi darshanam!" },
+  { t0: 43.76, t1: 47.15, text: "Pakkane Nizam-Deccan shaili Banaganapalle Fort," },
+  { t0: 47.15, t1: 50.48, text: "Prapancha prasiddha Banginapalli mamidi bhoomi!" },
+  { t0: 50.48, t1: 54.09, text: "Bhoomi lopaliki metla darilo 150 adugulu digite..." },
+  { t0: 54.09, t1: 59.63, text: "3.2 km Belum Caves lo stalactites, stalagmites," },
+  { t0: 59.63, t1: 62.58, text: "Patalaganga... pakkane Billa Surgam guhalu!" },
+  { t0: 62.58, t1: 66.90, text: "Ila Day 1 Nandyal 25/25 pradeshalu poorthayyayi!" },
+  { t0: 66.90, t1: 73.15, text: "Route save chesi Day 2 jilla comment + follow kottandi!" }
+];

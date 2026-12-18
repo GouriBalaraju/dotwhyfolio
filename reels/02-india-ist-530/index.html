@@ -1,0 +1,1049 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>DotWhyFolio | Reel 2 — Why IST is UTC+5:30</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #B5D1E8;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/cues.js"></script>
+<script>
+(() => {
+  const W = 1080, H = 1920;
+  const canvas = document.getElementById('c');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  // Curio Telugu / Assam Reel palette
+  const PAL = {
+    ocean: '#B5D1E8',
+    coast: '#89B0D0',
+    landOther: '#F2EEE5',
+    landIndia: '#E6E0CE',
+    landNepal: '#EFE5C8',
+    border: '#999180',
+    ink: '#1C1B19',
+    muted: '#5A554C',
+    navy: '#1E2B3E',
+    navyDeep: '#141E2D',
+    crimson: '#D91E2A',
+    crimsonSoft: 'rgba(217,30,42,0.22)',
+    amber: '#D97706',
+    amberBright: '#F59E0B',
+    teal: '#0F766E',
+    green: '#1E7E48',
+    cardBg: '#FAF8F4',
+    pillBg: '#F3F0EA',
+    white: '#FFFFFF',
+  };
+
+  const FONT_TE = '"Kohinoor Telugu", "Telugu Sangam MN", sans-serif';
+  const FONT_LAT = '-apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+
+  // Deterministic math helpers (complementing /core/lib.js)
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const seg = (t, a, b) => clamp((t - a) / Math.max(1e-6, b - a), 0, 1);
+  const ss = x => x * x * (3 - 2 * x);
+  const eo = x => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+  const eio = x => x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+
+  window.DUR = 155.5;
+
+  // Procedural foley cue events read by mix.py
+  window.EV = [
+    { t: 0.25, type: 'flip' },
+    { t: 2.20, type: 'flip' },
+    { t: 5.20, type: 'whoosh' },
+    { t: 9.90, type: 'ding' },
+    { t: 14.00, type: 'whoosh' },
+    { t: 21.25, type: 'tick' },
+    { t: 28.80, type: 'tick' },
+    { t: 33.85, type: 'ding' },
+    { t: 37.80, type: 'flip' },
+    { t: 42.15, type: 'tick' },
+    { t: 46.40, type: 'whoosh' },
+    { t: 49.50, type: 'ding' },
+    { t: 53.05, type: 'tick' },
+    { t: 55.10, type: 'whoosh' },
+    { t: 61.30, type: 'ding' },
+    { t: 63.20, type: 'whoosh' },
+    { t: 71.75, type: 'whoosh' },
+    { t: 77.85, type: 'whoosh' },
+    { t: 80.70, type: 'thump' },
+    { t: 88.15, type: 'whoosh' },
+    { t: 92.50, type: 'thump' },
+    { t: 95.50, type: 'tick' },
+    { t: 99.35, type: 'ding' },
+    { t: 102.50, type: 'flip' },
+    { t: 105.30, type: 'ding' },
+    { t: 110.80, type: 'whoosh' },
+    { t: 116.00, type: 'tick' },
+    { t: 118.00, type: 'tick' },
+    { t: 120.00, type: 'tick' },
+    { t: 121.90, type: 'thump' },
+    { t: 126.25, type: 'flip' },
+    { t: 134.80, type: 'whoosh' },
+    { t: 140.55, type: 'ding' },
+    { t: 145.60, type: 'tick' },
+    { t: 147.45, type: 'tick' },
+    { t: 148.75, type: 'tick' },
+    { t: 150.15, type: 'ding' }
+  ];
+
+  // Camera keyframe track (smooth monotone/cubic interpolation)
+  // { t, lon, lat, spanLon }  (spanLon = horizontal longitude degrees visible across 1080px)
+  const CAM_KEYS = [
+    { t: 0.0,   lon: 80.5, lat: 21.0, spanLon: 34.0 },
+    { t: 4.9,   lon: 81.0, lat: 21.5, spanLon: 31.0 },
+    { t: 6.2,   lon: 74.0, lat: 24.0, spanLon: 72.0 },
+    { t: 13.6,  lon: 76.0, lat: 23.0, spanLon: 66.0 },
+    { t: 63.0,  lon: 75.0, lat: 24.0, spanLon: 76.0 },
+    { t: 71.2,  lon: 79.5, lat: 22.0, spanLon: 40.0 },
+    { t: 77.6,  lon: 79.0, lat: 21.5, spanLon: 36.0 },
+    { t: 81.2,  lon: 2.0,  lat: 47.0, spanLon: 42.0 },  // Sweep to Greenwich 0 deg!
+    { t: 87.6,  lon: 0.0,  lat: 49.0, spanLon: 36.0 },
+    { t: 91.5,  lon: 48.0, lat: 34.0, spanLon: 78.0 },  // Mid-sweep across Middle East
+    { t: 94.8,  lon: 82.0, lat: 22.0, spanLon: 38.0 },  // Land on India 82.5E
+    { t: 110.5, lon: 81.0, lat: 21.5, spanLon: 34.0 },
+    { t: 114.0, lon: 80.0, lat: 20.5, spanLon: 35.0 },  // India cities Bombay/Madras/Calcutta
+    { t: 134.2, lon: 80.5, lat: 21.0, spanLon: 34.0 },
+    { t: 136.5, lon: 83.2, lat: 22.8, spanLon: 34.5 },  // Gentle nudge northeast keeping Bombay & Assam in frame
+    { t: 140.4, lon: 83.0, lat: 22.6, spanLon: 34.5 },
+    { t: 142.5, lon: 81.0, lat: 22.5, spanLon: 36.5 },  // Pull back to whole India
+    { t: 155.5, lon: 81.5, lat: 23.0, spanLon: 38.5 }
+  ];
+
+  function evalCam(t) {
+    if (t <= CAM_KEYS[0].t) return { ...CAM_KEYS[0] };
+    for (let i = 0; i < CAM_KEYS.length - 1; i++) {
+      const a = CAM_KEYS[i], b = CAM_KEYS[i + 1];
+      if (t <= b.t) {
+        const u = eio((t - a.t) / Math.max(1e-6, b.t - a.t));
+        // Log-space zoom interpolation prevents jarring speed changes
+        const span = Math.exp(lerp(Math.log(a.spanLon), Math.log(b.spanLon), u));
+        return {
+          lon: lerp(a.lon, b.lon, u),
+          lat: lerp(a.lat, b.lat, u),
+          spanLon: span
+        };
+      }
+    }
+    return { ...CAM_KEYS[CAM_KEYS.length - 1] };
+  }
+
+  // Mercator projection helper centered on camera
+  function mercY(lat) {
+    const rad = clamp(lat, -80, 80) * Math.PI / 180;
+    return Math.log(Math.tan(Math.PI / 4 + rad / 2)) * 180 / Math.PI;
+  }
+
+  function makeProjector(cam) {
+    const pxPerDeg = W / cam.spanLon;
+    const cyMerc = mercY(cam.lat);
+    const cyScreen = H * 0.48;
+    const cxScreen = W * 0.50;
+    return (lon, lat) => [
+      cxScreen + (lon - cam.lon) * pxPerDeg,
+      cyScreen - (mercY(lat) - cyMerc) * pxPerDeg
+    ];
+  }
+
+  // Precompute subtle India internal dashed grid lines / state-like aesthetic segments
+  // Plus key cities with true lat/lon
+  const CITIES = {
+    greenwich: { lon: 0.0,   lat: 51.48, te: 'గ్రీన్విచ్ (0°)', en: 'Greenwich' },
+    prayagraj: { lon: 82.5,  lat: 25.44, te: 'ప్రయాగ్‌రాజ్ · మీర్జాపూర్', en: '82.5°E Meridian' },
+    gujarat:   { lon: 68.5,  lat: 23.7,  te: 'గుజరాత్ (68°E)', en: 'Gujarat West' },
+    arunachal: { lon: 97.0,  lat: 28.0,  te: 'అరుణాచల్ (97°E)', en: 'Arunachal East' },
+    bombay:    { lon: 72.88, lat: 19.08, te: 'బొంబాయి', en: 'Bombay (+4:51)' },
+    madras:    { lon: 80.27, lat: 13.08, te: 'మద్రాస్', en: 'Madras (+5:21)' },
+    calcutta:  { lon: 88.36, lat: 22.57, te: 'కలకత్తా', en: 'Calcutta (+5:53)' },
+    assam:     { lon: 91.74, lat: 26.14, te: 'అస్సాం · చాయ్ బాగాన్', en: 'Assam (+6:30 · Part 1)' },
+    nepal:     { lon: 85.32, lat: 27.72, te: 'నేపాల్ (+5:45)', en: 'Next: Part 3?' },
+  };
+
+  function drawRoundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+  }
+
+  function drawShadowCard(x, y, w, h, r, bg = PAL.cardBg, alpha = 1) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(20, 22, 24, 0.16)';
+    ctx.shadowBlur = 24;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 8;
+    ctx.fillStyle = bg;
+    drawRoundRect(x, y, w, h, r);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Top Split-Flap HUD Widget (matching ref_22.jpg / ref_46.jpg)
+  function drawSplitFlapHUD(t, labelTe, labelEn, chars, accentSub = null) {
+    const x = 44, y = 148, w = 680, h = accentSub ? 176 : 122;
+    ctx.save();
+    ctx.shadowColor = 'rgba(15, 22, 34, 0.28)';
+    ctx.shadowBlur = 22;
+    ctx.shadowOffsetY = 8;
+    ctx.fillStyle = PAL.navy;
+    drawRoundRect(x, y, w, h, 16);
+    ctx.fill();
+    ctx.restore();
+
+    // Subtle rivet dots in corners
+    ctx.fillStyle = '#6D7E95';
+    for (const [rx, ry] of [[x + 14, y + 14], [x + w - 14, y + 14], [x + 14, y + h - 14], [x + w - 14, y + h - 14]]) {
+      ctx.beginPath(); ctx.arc(rx, ry, 3.5, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Left text
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = `700 26px ${FONT_TE}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(labelTe, x + 32, y + 26);
+
+    ctx.fillStyle = '#9FB0C7';
+    ctx.font = `600 18px ${FONT_LAT}`;
+    ctx.fillText(labelEn, x + 32, y + 64);
+
+    // Split-flap tiles
+    const tileW = 42, tileH = 58, gap = 8;
+    let tx = x + 340;
+    const ty = y + 32;
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      if (ch === ':') {
+        ctx.fillStyle = '#F8FAFC';
+        ctx.font = `700 38px ${FONT_LAT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(':', tx + 8, ty + tileH / 2 - 2);
+        tx += 20;
+        continue;
+      }
+      ctx.fillStyle = '#F6F3EC';
+      drawRoundRect(tx, ty, tileW, tileH, 6);
+      ctx.fill();
+      // Mid split line
+      ctx.fillStyle = 'rgba(20, 30, 45, 0.14)';
+      ctx.fillRect(tx, ty + tileH / 2 - 1, tileW, 2);
+
+      ctx.fillStyle = PAL.ink;
+      ctx.font = `800 36px ${FONT_LAT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(ch, tx + tileW / 2, ty + tileH / 2 + 2);
+      tx += tileW + gap;
+    }
+
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = `700 22px ${FONT_LAT}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('UTC', tx + 6, ty + tileH / 2);
+
+    if (accentSub) {
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(x + 28, y + 114, w - 56, 1.5);
+      ctx.fillStyle = '#FBBF24';
+      ctx.font = `600 22px ${FONT_TE}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(accentSub, x + 32, y + 144);
+    }
+  }
+
+  // Floating Info Card (left-accent bar, bilingual)
+  function drawInfoCard(x, y, w, title, subTe, subEn, accent = PAL.crimson, alpha = 1) {
+    if (alpha <= 0.01) return;
+    const h = subEn ? 174 : 142;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    drawShadowCard(x, y, w, h, 14, PAL.cardBg, alpha);
+    // Left accent strip
+    ctx.fillStyle = accent;
+    drawRoundRect(x, y, 11, h, [14, 0, 0, 14]);
+    ctx.fill();
+
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `800 54px ${FONT_TE}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(title, x + 32, y + 22);
+
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `600 28px ${FONT_TE}`;
+    ctx.fillText(subTe, x + 32, y + 92);
+
+    if (subEn) {
+      ctx.fillStyle = PAL.muted;
+      ctx.font = `600 20px ${FONT_LAT}`;
+      ctx.fillText(subEn, x + 32, y + 132);
+    }
+    ctx.restore();
+  }
+
+  // Analog Clock widget (like ref_46.jpg)
+  function drawAnalogClock(cx, cy, r, hourFloat, labelTe, labelEn, ringColor = PAL.navy, alpha = 1) {
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    // Soft shadow
+    ctx.shadowColor = 'rgba(15, 22, 34, 0.18)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 4;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = 5.5;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+
+    // 12 ticks
+    for (let k = 0; k < 12; k++) {
+      const ang = (k / 12) * Math.PI * 2 - Math.PI / 2;
+      const r0 = r * (k % 3 === 0 ? 0.75 : 0.84);
+      const r1 = r * 0.92;
+      ctx.strokeStyle = k % 3 === 0 ? ringColor : '#8A8478';
+      ctx.lineWidth = k % 3 === 0 ? 3 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
+      ctx.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+      ctx.stroke();
+    }
+
+    // Hour & Minute hands
+    const hAng = ((hourFloat % 12) / 12) * Math.PI * 2 - Math.PI / 2;
+    const mAng = ((hourFloat % 1)) * Math.PI * 2 - Math.PI / 2;
+    ctx.strokeStyle = PAL.ink;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(hAng) * r * 0.50, cy + Math.sin(hAng) * r * 0.50);
+    ctx.stroke();
+
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(mAng) * r * 0.72, cy + Math.sin(mAng) * r * 0.72);
+    ctx.stroke();
+
+    ctx.fillStyle = ringColor;
+    ctx.beginPath(); ctx.arc(cx, cy, 4.5, 0, Math.PI * 2); ctx.fill();
+
+    // City labels below clock
+    if (labelTe) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = PAL.ink;
+      ctx.font = `700 24px ${FONT_TE}`;
+      ctx.fillText(labelTe, cx, cy + r + 10);
+      if (labelEn) {
+        ctx.fillStyle = PAL.muted;
+        ctx.font = `700 18px ${FONT_LAT}`;
+        ctx.fillText(labelEn, cx, cy + r + 42);
+      }
+    }
+    ctx.restore();
+  }
+
+  // World Map Layer
+  function drawMap(t, cam, proj) {
+    ctx.fillStyle = PAL.ocean;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle graticule lines every 15 deg longitude, 15 deg latitude
+    ctx.save();
+    ctx.strokeStyle = 'rgba(90, 125, 160, 0.18)';
+    ctx.lineWidth = 1.2;
+    for (let lon = -15; lon <= 120; lon += 15) {
+      const [x0, y0] = proj(lon, 66);
+      const [x1, y1] = proj(lon, -20);
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    }
+    for (let lat = 0; lat <= 60; lat += 15) {
+      const [x0, y0] = proj(-15, lat);
+      const [x1, y1] = proj(120, lat);
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    }
+    ctx.restore();
+
+    // Draw countries
+    const countries = window.WORLD_MAP || [];
+    for (const c of countries) {
+      const isIndia = c.id === 'IND';
+      const isUK = c.id === 'GBR';
+      const isNepal = c.id === 'NPL';
+      ctx.save();
+      ctx.beginPath();
+      for (const ring of c.polys) {
+        for (let i = 0; i < ring.length; i++) {
+          const [px, py] = proj(ring[i][0], ring[i][1]);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      }
+      if (isIndia) {
+        ctx.fillStyle = PAL.landIndia;
+      } else if (isNepal && t > 148.5) {
+        const pulse = 0.5 + 0.5 * Math.sin((t - 148.5) * 5);
+        ctx.fillStyle = pulse > 0.5 ? '#F6DEB3' : PAL.landNepal;
+      } else if (isUK && t >= 77.5 && t <= 92) {
+        ctx.fillStyle = '#E6DFC8';
+      } else {
+        ctx.fillStyle = PAL.landOther;
+      }
+      ctx.fill();
+
+      ctx.strokeStyle = isIndia ? '#7B7364' : PAL.coast;
+      ctx.lineWidth = isIndia ? 2.6 : 1.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Scene 2/3 Atlas Earth Disc (14.0s -> 63.0s)
+  function drawEarthGeometryScene(t) {
+    const fadeIn = ss(seg(t, 13.8, 15.0));
+    const fadeOut = 1 - ss(seg(t, 62.3, 63.4));
+    const alpha = fadeIn * fadeOut;
+    if (alpha <= 0.01) return;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    // Soft cream backdrop behind globe diagram
+    ctx.fillStyle = PAL.landOther;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle paper grid
+    ctx.strokeStyle = 'rgba(153, 145, 128, 0.14)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x < W; x += 60) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+    for (let y = 0; y < H; y += 60) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+    // Zoom into 15-degree wedge between 46.2s and 63.0s
+    const zoomWedge = eio(seg(t, 46.0, 48.2));
+    const cx = W * 0.50;
+    const cy = lerp(940, 1460, zoomWedge);
+    const R = lerp(330, 820, zoomWedge);
+
+    // Sun rays from right (East) before wedge zoom
+    if (zoomWedge < 0.8) {
+      ctx.save();
+      ctx.globalAlpha = alpha * (1 - zoomWedge) * ss(seg(t, 21.0, 23.0));
+      const sunX = 960, sunY = 660;
+      const grad = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 130);
+      grad.addColorStop(0, '#F59E0B');
+      grad.addColorStop(0.5, 'rgba(245, 158, 11, 0.35)');
+      grad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath(); ctx.arc(sunX, sunY, 130, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#D97706';
+      ctx.font = `700 22px ${FONT_TE}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('సూర్యుడు (తూర్పు)', sunX - 20, sunY + 86);
+      ctx.restore();
+    }
+
+    // Polar/Equatorial Earth circle
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.fillStyle = PAL.ocean;
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = PAL.navy;
+    ctx.stroke();
+    ctx.clip();
+
+    // Rotating longitude lines on Earth disc (West -> East)
+    const spinSpeed = t > 21.0 ? (t - 21.0) * 0.28 : 0;
+    const rotAng = spinSpeed * (1 - zoomWedge);
+
+    // Stylized parchment continents rotating inside disc
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rotAng);
+    ctx.fillStyle = PAL.landIndia;
+    ctx.strokeStyle = '#999180';
+    ctx.lineWidth = 2;
+    const blobs = [
+      [0.15, -0.25, 0.28, 0.22],
+      [-0.35, 0.10, 0.22, 0.30],
+      [0.38, 0.28, 0.18, 0.16],
+      [-0.15, -0.42, 0.25, 0.15]
+    ];
+    for (const [bx, by, rx, ry] of blobs) {
+      ctx.beginPath();
+      ctx.ellipse(bx * R, by * R, rx * R, ry * R, 0.4, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
+
+    // 24 wedges (each 15 deg = PI/12) appearing from 37.5s onward
+    const wedgeReveal = ss(seg(t, 37.5, 41.5));
+    if (wedgeReveal > 0) {
+      const nWedges = Math.round(24 * wedgeReveal);
+      for (let i = 0; i < 24; i++) {
+        const a0 = -Math.PI / 2 - Math.PI / 24 + i * (Math.PI / 12);
+        const a1 = a0 + Math.PI / 12;
+        if (i <= nWedges) {
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.arc(cx, cy, R, a0, a1);
+          ctx.closePath();
+          // Highlight primary wedge (top: i === 0)
+          if (i === 0 && t >= 45.5) {
+            ctx.fillStyle = 'rgba(217, 119, 6, 0.20)';
+            ctx.fill();
+          }
+          ctx.strokeStyle = i === 0 ? PAL.navy : 'rgba(30, 43, 62, 0.32)';
+          ctx.lineWidth = i === 0 ? 3.5 : 1.5;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Subdivide top 15-degree wedge (centered around -PI/2) into 15 ticks (1 deg = 4 min)
+    if (t >= 46.2) {
+      const subAlpha = ss(seg(t, 46.5, 48.2));
+      ctx.save();
+      ctx.globalAlpha = alpha * subAlpha;
+      const startA = -Math.PI / 2 - Math.PI / 24;
+      const stepA = (Math.PI / 12) / 15; // 1 degree in radians
+      for (let d = 0; d <= 15; d++) {
+        const a = startA + d * stepA;
+        ctx.strokeStyle = d === 0 || d === 15 ? PAL.navy : 'rgba(30,43,62,0.45)';
+        ctx.lineWidth = (d === 0 || d === 15) ? 4 : 1.5;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R);
+        ctx.stroke();
+      }
+      // Highlight 1 degree sliver (46.5 -> 52.8s)
+      const oneDegAlpha = ss(seg(t, 47.8, 49.0)) * (1 - ss(seg(t, 52.8, 54.0)));
+      if (oneDegAlpha > 0) {
+        ctx.fillStyle = `rgba(217, 30, 42, ${0.48 * oneDegAlpha})`;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, R, startA + 7 * stepA, startA + 8 * stepA);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Bisect 15 deg into 7.5 deg + 7.5 deg (53.0 -> 63.0s)
+      const halfReveal = ss(seg(t, 55.0, 58.0));
+      if (halfReveal > 0) {
+        const midA = -Math.PI / 2;
+        ctx.fillStyle = `rgba(30, 126, 72, ${0.38 * halfReveal})`;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, R, startA, midA);
+        ctx.closePath();
+        ctx.fill();
+
+        // Bold bisector line
+        ctx.strokeStyle = PAL.crimson;
+        ctx.lineWidth = 5;
+        ctx.setLineDash([12, 8]);
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(midA) * R, cy + Math.sin(midA) * R);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+    }
+
+    ctx.restore(); // end disc clip
+
+    // Outer 360 degree protractor / 24h ring
+    if (t >= 28.5 && zoomWedge < 0.7) {
+      const ringAlpha = ss(seg(t, 28.8, 30.2)) * (1 - zoomWedge);
+      const sweep = t < 33.8 ? eo(seg(t, 28.8, 33.2)) : 1;
+      ctx.save();
+      ctx.globalAlpha = alpha * ringAlpha;
+      ctx.strokeStyle = PAL.crimson;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(cx, cy, R + 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * sweep);
+      ctx.stroke();
+
+      if (t >= 33.8) {
+        ctx.fillStyle = PAL.navy;
+        ctx.font = `800 26px ${FONT_LAT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (const [deg, ang] of [['0° / 360°', -Math.PI / 2], ['90°', 0], ['180°', Math.PI / 2], ['270°', Math.PI]]) {
+          ctx.fillText(deg, cx + Math.cos(ang) * (R + 72), cy + Math.sin(ang) * (R + 72));
+        }
+      }
+      ctx.restore();
+    }
+
+    // West -> East curved motion arrow under globe
+    if (t >= 21.0 && t < 38.0) {
+      const arrA = ss(seg(t, 21.5, 22.8)) * (1 - ss(seg(t, 36.5, 38.0)));
+      ctx.save();
+      ctx.globalAlpha = alpha * arrA;
+      ctx.strokeStyle = PAL.crimson;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, R + 42, Math.PI * 0.68, Math.PI * 0.32, true);
+      ctx.stroke();
+      // Arrowhead at east end
+      const ex = cx + Math.cos(Math.PI * 0.32) * (R + 42);
+      const ey = cy + Math.sin(Math.PI * 0.32) * (R + 42);
+      ctx.fillStyle = PAL.crimson;
+      ctx.beginPath();
+      ctx.moveTo(ex + 10, ey - 18);
+      ctx.lineTo(ex - 16, ey - 6);
+      ctx.lineTo(ex + 4, ey + 14);
+      ctx.closePath();
+      ctx.fill();
+      ctx.font = `700 24px ${FONT_TE}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('పడమర  →  తూర్పు (West to East)', cx, cy + R + 92);
+      ctx.restore();
+    }
+
+    // Labels for 15° / 7.5° zoomed wedge (positioned cleanly between info card and arc)
+    if (t >= 48.0) {
+      const lblA = ss(seg(t, 48.2, 49.2));
+      ctx.save();
+      ctx.globalAlpha = alpha * lblA;
+      ctx.textAlign = 'center';
+      if (t < 55.0) {
+        ctx.fillStyle = PAL.crimson;
+        ctx.font = `800 36px ${FONT_TE}`;
+        ctx.fillText('1° = 4 నిమిషాలు', cx, 575);
+      } else {
+        ctx.fillStyle = PAL.green;
+        ctx.font = `800 38px ${FONT_TE}`;
+        ctx.fillText('7.5° = 30 నిమిషాలు', cx - 115, 575);
+        ctx.fillStyle = PAL.navy;
+        ctx.font = `700 28px ${FONT_TE}`;
+        ctx.fillText('7.5°', cx + 125, 575);
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // Animated Bottom Subtitle Pill (locked to cues.js)
+  function drawSubtitlePill(t) {
+    const cues = window.CUES || [];
+    let active = null;
+    for (const q of cues) {
+      if (t >= q.t0 && t <= q.t1) { active = q; break; }
+    }
+    if (!active) return;
+
+    const fade = Math.min(ss(seg(t, active.t0, active.t0 + 0.14)), 1 - ss(seg(t, active.t1 - 0.14, active.t1)));
+    if (fade <= 0.02) return;
+
+    const maxW = 860;
+    ctx.save();
+    ctx.font = `700 34px ${FONT_TE}`;
+    // Word wrap into 1 or 2 lines
+    const words = active.text.split(' ');
+    const lines = [];
+    let line = '';
+    for (const w of words) {
+      const test = line ? line + ' ' + w : w;
+      if (ctx.measureText(test).width > maxW - 76 && line) {
+        lines.push(line);
+        line = w;
+      } else {
+        line = test;
+      }
+    }
+    if (line) lines.push(line);
+
+    const lineH = 48;
+    const boxH = lines.length * lineH + 40;
+    const boxW = Math.min(maxW, Math.max(...lines.map(l => ctx.measureText(l).width)) + 88);
+    const bx = (W - boxW) / 2;
+    const by = 1365 - boxH / 2;
+
+    drawShadowCard(bx, by, boxW, boxH, 22, PAL.pillBg, fade);
+
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = PAL.ink;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], W / 2, by + 20 + (i + 0.5) * lineH);
+    }
+    ctx.restore();
+  }
+
+  // Expose window.TEXTS for readcheck.mjs compatibility
+  window.TEXTS = (t) => {
+    const out = [];
+    if (t < 14.0) out.push({ id: 'card1', text: '+5:30? అదనంగా 30 నిమిషాలు', x0: 60, y0: 360, x1: 680, y1: 530 });
+    else if (t < 33.5) out.push({ id: 'card2', text: '24 గంటలు భూమి భ్రమణం', x0: 60, y0: 320, x1: 660, y1: 490 });
+    else if (t < 46.2) out.push({ id: 'card3', text: '360° ÷ 24 = 15°', x0: 60, y0: 320, x1: 660, y1: 490 });
+    else if (t < 53.0) out.push({ id: 'card4', text: '1° = 4 నిమిషాలు', x0: 60, y0: 320, x1: 660, y1: 490 });
+    else if (t < 77.6) out.push({ id: 'card5', text: '7.5° = 30 నిమిషాలు', x0: 60, y0: 320, x1: 660, y1: 490 });
+    else if (t < 88.0) out.push({ id: 'card6', text: '0° గ్రీన్విచ్', x0: 60, y0: 320, x1: 660, y1: 490 });
+    else if (t < 110.5) out.push({ id: 'card7', text: '82.5° ÷ 15 = 5.5 గంటలు', x0: 60, y0: 320, x1: 680, y1: 490 });
+    else if (t < 140.4) out.push({ id: 'card8', text: '1906 జనవరి 1 IST', x0: 60, y0: 320, x1: 680, y1: 490 });
+    else out.push({ id: 'card9', text: 'DotWhyFolio', x0: 140, y0: 360, x1: 940, y1: 560 });
+    return out;
+  };
+
+  window.render = function(t) {
+    const cam = evalCam(t);
+    const proj = makeProjector(cam);
+
+    // 1. Base map (drawn across Scenes 1, 3b, 4, 5, 6)
+    drawMap(t, cam, proj);
+
+    // Whole-hour longitude bands (Scene 1: 5.0 -> 14.0s & Scene 3b: 63.0 -> 71.5s)
+    const bandAlpha = Math.max(
+      ss(seg(t, 5.2, 6.5)) * (1 - ss(seg(t, 13.5, 14.3))),
+      ss(seg(t, 63.2, 64.5)) * (1 - ss(seg(t, 71.0, 72.0)))
+    );
+    if (bandAlpha > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = bandAlpha;
+      const zones = [
+        { lon: 45, lbl: '+3:00' },
+        { lon: 60, lbl: '+4:00' },
+        { lon: 75, lbl: '+5:00' },
+        { lon: 90, lbl: '+6:00' },
+        { lon: 105, lbl: '+7:00' },
+      ];
+      for (const z of zones) {
+        const [xL] = proj(z.lon - 7.5, 22);
+        const [xR] = proj(z.lon + 7.5, 22);
+        const [xm] = proj(z.lon, 22);
+        ctx.fillStyle = z.lon === 75 || z.lon === 90 ? 'rgba(30, 43, 62, 0.05)' : 'rgba(30, 43, 62, 0.02)';
+        ctx.fillRect(xL, 310, xR - xL, 960);
+        ctx.strokeStyle = 'rgba(30, 43, 62, 0.25)';
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath(); ctx.moveTo(xL, 310); ctx.lineTo(xL, 1270); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = PAL.navy;
+        ctx.font = `700 22px ${FONT_LAT}`;
+        ctx.textAlign = 'center';
+        ctx.fillText(z.lbl, xm, 350);
+      }
+      // Half-hour highlights during 63.2 -> 71.2s
+      if (t >= 63.2 && t <= 71.8) {
+        const halfZones = [
+          { lon: 52.5, lat: 32.5, lbl: 'Iran +3:30' },
+          { lon: 67.5, lat: 33.8, lbl: 'Afghan +4:30' },
+          { lon: 82.5, lat: 22.5, lbl: 'India +5:30' },
+          { lon: 97.5, lat: 21.0, lbl: 'Myanmar +6:30' },
+        ];
+        for (const hz of halfZones) {
+          const [hx, hy] = proj(hz.lon, hz.lat);
+          ctx.fillStyle = PAL.crimson;
+          ctx.beginPath(); ctx.arc(hx, hy, 9, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = PAL.cardBg;
+          drawRoundRect(hx - 78, hy - 44, 156, 32, 8); ctx.fill();
+          ctx.fillStyle = PAL.ink;
+          ctx.font = `700 18px ${FONT_LAT}`;
+          ctx.textAlign = 'center';
+          ctx.fillText(hz.lbl, hx, hy - 22);
+        }
+      }
+      ctx.restore();
+    }
+
+    // Greenwich 0° Meridian & Sweep to 82.5°E (77.6 -> 155.5s)
+    if (t >= 78.0) {
+      // 0 deg Greenwich meridian
+      if (t <= 96.0) {
+        const gAlpha = ss(seg(t, 79.5, 81.2)) * (1 - ss(seg(t, 92.0, 95.5)));
+        if (gAlpha > 0.01) {
+          const [gx, gy] = proj(CITIES.greenwich.lon, CITIES.greenwich.lat);
+          ctx.save();
+          ctx.globalAlpha = gAlpha;
+          ctx.strokeStyle = PAL.crimson;
+          ctx.lineWidth = 4.5;
+          ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke();
+          ctx.fillStyle = PAL.crimsonSoft;
+          ctx.beginPath(); ctx.arc(gx, gy, 28 + 6 * Math.sin(t * 5), 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = PAL.crimson;
+          ctx.beginPath(); ctx.arc(gx, gy, 10, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = PAL.ink;
+          ctx.font = `700 28px ${FONT_TE}`;
+          ctx.textAlign = 'left';
+          ctx.fillText(CITIES.greenwich.te, gx + 20, gy - 8);
+          ctx.fillStyle = PAL.muted;
+          ctx.font = `600 20px ${FONT_LAT}`;
+          ctx.fillText('Prime Meridian · UTC 0:00', gx + 20, gy + 24);
+          ctx.restore();
+        }
+      }
+
+      // Sweep arc from 0°E to 82.5°E (88.0 -> 94.5s)
+      if (t >= 88.0 && t <= 95.2) {
+        const prog = eo(seg(t, 88.2, 94.2));
+        const sweepFade = 1 - ss(seg(t, 93.8, 95.0));
+        const curLon = lerp(0, 82.5, prog);
+        const [x0, y0] = proj(0, 32);
+        const [x1, y1] = proj(curLon, 25.44);
+        ctx.save();
+        ctx.globalAlpha = sweepFade;
+        ctx.strokeStyle = PAL.navy;
+        ctx.lineWidth = 5;
+        ctx.setLineDash([12, 8]);
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.quadraticCurveTo((x0 + x1) / 2, Math.min(y0, y1) - 120, x1, y1);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Moving longitude readout
+        ctx.fillStyle = PAL.navy;
+        drawRoundRect(x1 - 74, y1 - 86, 148, 38, 10); ctx.fill();
+        ctx.fillStyle = PAL.white;
+        ctx.font = `800 22px ${FONT_LAT}`;
+        ctx.textAlign = 'center';
+        ctx.fillText(`${curLon.toFixed(1)}° E`, x1, y1 - 60);
+        ctx.restore();
+      }
+
+      // 82.5°E IST Meridian Spine (88.0 -> 155.5s)
+      if (t >= 89.5) {
+        const mAlpha = ss(seg(t, 89.8, 92.2));
+        const [mx, my] = proj(82.5, CITIES.prayagraj.lat);
+        ctx.save();
+        ctx.globalAlpha = mAlpha;
+        // Subtle glow behind 82.5°E line
+        ctx.strokeStyle = t >= 102.5 ? 'rgba(217, 119, 6, 0.30)' : 'rgba(30, 43, 62, 0.16)';
+        ctx.lineWidth = 14;
+        ctx.beginPath(); ctx.moveTo(mx, 0); ctx.lineTo(mx, H); ctx.stroke();
+
+        ctx.strokeStyle = PAL.navy;
+        ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(mx, 0); ctx.lineTo(mx, H); ctx.stroke();
+
+        // East-West span brackets showing 82.5°E is midpoint (92.0 -> 110.5s)
+        if (t >= 92.0 && t <= 110.5) {
+          const bFade = ss(seg(t, 92.2, 93.2)) * (1 - ss(seg(t, 109.2, 110.5)));
+          const [gx, gy] = proj(CITIES.gujarat.lon, CITIES.gujarat.lat);
+          const [ax, ay] = proj(CITIES.arunachal.lon, CITIES.arunachal.lat);
+          ctx.save();
+          ctx.globalAlpha = mAlpha * bFade;
+          ctx.strokeStyle = PAL.teal;
+          ctx.lineWidth = 3.5;
+          ctx.beginPath();
+          ctx.moveTo(gx, gy); ctx.lineTo(mx, gy);
+          ctx.moveTo(ax, ay); ctx.lineTo(mx, ay);
+          ctx.stroke();
+          for (const [cx, cy, cObj, isEast] of [[gx, gy, CITIES.gujarat, false], [ax, ay, CITIES.arunachal, true]]) {
+            ctx.fillStyle = PAL.teal;
+            ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = PAL.ink;
+            ctx.font = `700 20px ${FONT_TE}`;
+            ctx.textAlign = isEast ? 'right' : 'left';
+            ctx.fillText(cObj.te, isEast ? cx - 12 : cx + 10, cy - 18);
+          }
+          ctx.restore();
+        }
+
+        // Prayagraj / Mirzapur dot + tag (hide text during Assam callback 134..141 to prevent overlap)
+        ctx.fillStyle = PAL.crimsonSoft;
+        ctx.beginPath(); ctx.arc(mx, my, 24, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = PAL.white;
+        ctx.beginPath(); ctx.arc(mx, my, 9, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = PAL.crimson; ctx.lineWidth = 4; ctx.stroke();
+
+        if (t < 134.5 || t > 141.5) {
+          ctx.fillStyle = PAL.ink;
+          ctx.font = `700 24px ${FONT_TE}`;
+          ctx.textAlign = 'left';
+          ctx.fillText(CITIES.prayagraj.te, mx + 18, my - 6);
+          ctx.fillStyle = PAL.muted;
+          ctx.font = `700 18px ${FONT_LAT}`;
+          ctx.fillText('82.5°E · IST Meridian', mx + 18, my + 22);
+        }
+        ctx.restore();
+      }
+    }
+
+    // Scene 5: Historical Twist — Bombay, Madras, Calcutta + Assam callback (110.5 -> 141.5s)
+    if (t >= 111.0 && t <= 142.0) {
+      const hAlpha = ss(seg(t, 111.5, 113.0)) * (1 - ss(seg(t, 140.2, 142.0)));
+      const mergeP = eo(seg(t, 126.2, 130.0)); // converge lines & sync clocks after 1906 Jan 1
+      const citiesHist = [
+        { c: CITIES.bombay,   h0: 4 + 51/60, color: PAL.amber,   tag: '1955 వరకు' },
+        { c: CITIES.madras,   h0: 5 + 21/60, color: PAL.teal,    tag: '' },
+        { c: CITIES.calcutta, h0: 5 + 53/60, color: PAL.green,   tag: '1948 వరకు' },
+      ];
+      const [px, py] = proj(CITIES.prayagraj.lon, CITIES.prayagraj.lat);
+
+      for (let idx = 0; idx < citiesHist.length; idx++) {
+        const item = citiesHist[idx];
+        const popA = ss(seg(t, 115.5 + idx * 1.1, 116.5 + idx * 1.1));
+        const [cx, cy] = proj(item.c.lon, item.c.lat);
+        ctx.save();
+        ctx.globalAlpha = hAlpha * popA;
+        // Convergence line to Prayagraj 82.5E
+        if (mergeP > 0) {
+          ctx.strokeStyle = item.color;
+          ctx.lineWidth = 4.5;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(lerp(cx, px, mergeP), lerp(cy, py, mergeP));
+          ctx.stroke();
+        }
+        // Clock offset syncs from local time -> +5:30 IST
+        const hNow = lerp(item.h0, 5.5, mergeP);
+        const clockOffX = idx === 0 ? -40 : idx === 1 ? 76 : 64;
+        const clockOffY = idx === 1 ? -86 : -36;
+        drawAnalogClock(cx + clockOffX, cy + clockOffY, 42, hNow, item.c.te, item.c.en, item.color, hAlpha * popA);
+
+        // Holdout city year badges (134.8 -> 140.4s)
+        if (item.tag && t >= 134.8) {
+          const tagA = ss(seg(t, 135.0, 136.0));
+          ctx.globalAlpha = hAlpha * tagA;
+          ctx.fillStyle = PAL.crimson;
+          drawRoundRect(cx + clockOffX - 66, cy + clockOffY - 76, 132, 30, 8); ctx.fill();
+          ctx.fillStyle = PAL.white;
+          ctx.font = `700 18px ${FONT_TE}`;
+          ctx.textAlign = 'center';
+          ctx.fillText(item.tag, cx + clockOffX, cy + clockOffY - 56);
+        }
+        ctx.restore();
+      }
+
+      // Assam Chaibagaan Time callback badge (135.5 -> 141.5s)
+      if (t >= 135.5) {
+        const aPop = ss(seg(t, 135.8, 136.8));
+        const [ax, ay] = proj(CITIES.assam.lon, CITIES.assam.lat);
+        ctx.save();
+        ctx.globalAlpha = hAlpha * aPop;
+        drawAnalogClock(ax + 30, ay - 102, 38, 6.5, CITIES.assam.te, CITIES.assam.en, PAL.crimson, hAlpha * aPop);
+        ctx.restore();
+      }
+    }
+
+    // 2. Scene 2/3 Earth Rotation Geometry overlay (14.0 -> 63.0s)
+    drawEarthGeometryScene(t);
+
+    // 3. Top Split-Flap HUD Clock (visible across all scenes)
+    if (t < 14.0) {
+      // Flip animation from +6:30 (Assam Reel 1 callback) to +5:30
+      const isInit = t < 1.2;
+      drawSplitFlapHUD(
+        t,
+        isInit ? 'అస్సాం · పార్ట్ 1' : 'ఐఎస్‌టి (భారత టైమ్)',
+        isInit ? 'Assam callback' : 'Indian Standard Time',
+        isInit ? ['+', '6', ':', '3', '0'] : ['+', '5', ':', '3', '0'],
+        t < 4.8 ? 'పార్ట్ 1: అస్సాం +6:30  →  పార్ట్ 2: +5:30 ఎందుకు?' : null
+      );
+    } else if (t < 46.2) {
+      drawSplitFlapHUD(t, 'భూమి భ్రమణ లెక్క', 'Earth rotation · 15°/hr',
+        t < 38.0 ? ['2', '4', ':', '0', '0'] : ['+', '1', ':', '0', '0']);
+    } else if (t < 63.0) {
+      drawSplitFlapHUD(t, 'అరగంట వ్యత్యాసం', 'Half-hour grid · 7.5°',
+        t < 55.0 ? ['+', '0', ':', '0', '4'] : ['+', '0', ':', '3', '0']);
+    } else if (t < 77.6) {
+      drawSplitFlapHUD(t, 'భారతదేశపు సమయం', 'Why +5:30?', ['+', '5', ':', '3', '0']);
+    } else if (t < 94.5) {
+      drawSplitFlapHUD(t, 'గ్రీన్విచ్ రిఫరెన్స్', 'Prime Meridian · 0°', ['+', '0', ':', '0', '0']);
+    } else if (t < 140.4) {
+      const acc = (t >= 126.2 && t <= 135.0) ? '1906 జనవరి 1 · రైల్వేలు & టెలిగ్రాఫ్ అమలు' : null;
+      drawSplitFlapHUD(t, 'ఐఎస్‌టి (82.5°E)', 'Indian Standard Time', ['+', '5', ':', '3', '0'], acc);
+    } else {
+      drawSplitFlapHUD(t, 'ఐఎస్‌టి (భారత టైమ్)', 'UTC +5:30 · DotWhyFolio', ['+', '5', ':', '3', '0']);
+    }
+
+    // 4. Floating Bilingual Info Cards per scene (matching ref_01 / ref_22 / ref_46)
+    if (t < 4.9) {
+      drawInfoCard(48, 355, 620, '+5:30 గంటలు?', 'అదనంగా 30 నిమిషాలు ఎందుకు?', 'Why the extra 30 minutes?', PAL.crimson, ss(seg(t, 0.2, 0.8)));
+    } else if (t >= 5.2 && t < 13.8) {
+      drawInfoCard(48, 355, 620, '1 గంట · 2 గంటలు', 'చాలా దేశాలు పూర్తి గంటల్లో...', 'Whole-hour offsets vs India +0:30', PAL.navy, ss(seg(t, 5.5, 6.2)));
+    } else if (t >= 14.2 && t < 28.5) {
+      drawInfoCard(48, 320, 620, 'పడమర → తూర్పు', 'భూమి తన అక్షం చుట్టూ తిరుగుతుంది', 'West to East rotation', PAL.amber, ss(seg(t, 14.5, 15.2)));
+    } else if (t >= 28.8 && t < 37.5) {
+      drawInfoCard(48, 320, 620, '360° ÷ 24 గంటలు', 'ఒక పూర్తి భ్రమణం = 24 గంటలు', 'Full circle = 360°', PAL.crimson, ss(seg(t, 29.0, 29.8)));
+    } else if (t >= 37.8 && t < 46.2) {
+      drawInfoCard(48, 320, 620, '15° = 1 గంట', 'ప్రతి 15 డిగ్రీలకు 1 గంట', '360° ÷ 24 = 15° per hour', PAL.navy, ss(seg(t, 38.0, 38.8)));
+    } else if (t >= 46.4 && t < 53.0) {
+      drawInfoCard(48, 320, 620, '1° = 4 నిమిషాలు', 'ఒక్క డిగ్రీకి కేవలం 4 నిమిషాలే!', '60 min ÷ 15° = 4 min / degree', PAL.crimson, ss(seg(t, 46.6, 47.4)));
+    } else if (t >= 53.2 && t < 71.5) {
+      drawInfoCard(48, 320, 640, '7.5° = 30 నిమిషాలు', '15°లో సగం = అరగంట తేడా', 'Half-hour standard time grid', PAL.green, ss(seg(t, 53.5, 54.5)));
+    } else if (t >= 78.0 && t < 88.0) {
+      drawInfoCard(48, 320, 620, '0° గ్రీన్విచ్', 'ప్రపంచ సమయ ప్రాథమిక రిఫరెన్స్', 'Prime Meridian · UTC Reference', PAL.crimson, ss(seg(t, 79.0, 80.0)));
+    } else if (t >= 88.2 && t < 95.3) {
+      drawInfoCard(48, 320, 640, '82.5° తూర్పు', 'భారత ప్రామాణిక రేఖాంశం', '68°E ↔ 82.5°E ↔ 97°E Center', PAL.navy, ss(seg(t, 88.8, 89.8)));
+    } else if (t >= 95.4 && t < 110.5) {
+      drawInfoCard(48, 320, 660, '82.5 ÷ 15 = 5.5', 'అంటే 5 గంటల 30 నిమిషాలు!', 'Indian Standard Time · UTC +5:30', PAL.amber, ss(seg(t, 95.8, 96.6)));
+    } else if (t >= 110.8 && t < 121.8) {
+      drawInfoCard(48, 320, 640, '3 స్థానిక టైమ్లు', 'బొంబాయి · కలకత్తా · మద్రాస్', 'Different local times before IST', PAL.navy, ss(seg(t, 111.5, 112.5)));
+    } else if (t >= 122.0 && t < 140.4) {
+      drawInfoCard(48, 320, 660, '1905 → 1906', 'జనవరి 1న రైల్వేలు & టెలిగ్రాఫ్‌లో IST', 'Selected 1905 · Adopted Jan 1, 1906', PAL.crimson, ss(seg(t, 122.3, 123.3)));
+    } else if (t >= 140.5 && t < 149.9) {
+      // Quick 3-pill summary
+      const p1 = ss(seg(t, 145.4, 146.2));
+      const p2 = ss(seg(t, 147.2, 148.0));
+      const p3 = ss(seg(t, 148.5, 149.3));
+      drawInfoCard(48, 320, 660, '82.5°E = +5:30', 'గణితం · భూమి భ్రమణం · రేఖాంశం', 'Mystery solved!', PAL.green, ss(seg(t, 140.8, 141.6)));
+      for (const [idx, al, lbl] of [[0, p1, '1. చిన్న గణితం (82.5÷15)'], [1, p2, '2. భూమి భ్రమణం (1°=4m)'], [2, p3, '3. రేఖాంశం (82.5°E)']]) {
+        if (al > 0.02) {
+          drawShadowCard(48, 520 + idx * 78, 430, 60, 12, PAL.cardBg, al);
+          ctx.save(); ctx.globalAlpha = al;
+          ctx.fillStyle = PAL.navy;
+          ctx.font = `700 24px ${FONT_TE}`;
+          ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+          ctx.fillText(lbl, 70, 550 + idx * 78);
+          ctx.restore();
+        }
+      }
+    } else if (t >= 149.9) {
+      const fAlpha = ss(seg(t, 150.0, 151.0));
+      // Follow CTA Card
+      drawInfoCard(48, 330, 740, 'DotWhyFolio', 'ఇలాంటి ఆసక్తికరమైన విషయాల కోసం ఫాలో అవ్వండి!', 'Follow @dotwhyfolio for Part 3', PAL.crimson, fAlpha);
+      // Part 3 Nepal +5:45 curiosity teaser card (inside IG safe zone)
+      const [nx, ny] = proj(CITIES.nepal.lon, CITIES.nepal.lat);
+      const cardX = Math.min(nx - 20, 480);
+      const cardY = ny - 140;
+      ctx.save();
+      ctx.globalAlpha = fAlpha;
+      drawShadowCard(cardX, cardY, 440, 96, 12, '#FFF7ED', fAlpha);
+      ctx.fillStyle = PAL.amber;
+      drawRoundRect(cardX, cardY, 8, 96, [12, 0, 0, 12]); ctx.fill();
+      ctx.fillStyle = PAL.ink;
+      ctx.font = `800 26px ${FONT_TE}`;
+      ctx.textAlign = 'left';
+      ctx.fillText('నెక్స్ట్ పార్ట్ 3 · +5:45?', cardX + 24, cardY + 34);
+      ctx.fillStyle = PAL.muted;
+      ctx.font = `600 18px ${FONT_LAT}`;
+      ctx.fillText('Which neighbor uses +5:45? Comment PART3', cardX + 24, cardY + 68);
+      ctx.restore();
+    }
+
+    // 5. Bottom Caption Pill (every frame, inside safe zone)
+    drawSubtitlePill(t);
+  };
+
+  window.READY = true;
+})();
+</script>
+</body>
+</html>

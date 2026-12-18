@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>DotWhyFolio | Episode 4 — Belum Caves (Kolimigundla, Nandyal)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #F2EEE5;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  .stage { position: relative; width: 100%; height: 100%; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/",
+    "lemo/lib": "/core/lib.js"
+  }
+}
+</script>
+</head>
+<body>
+<div class="stage">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <canvas id="hud" width="1080" height="1920"></canvas>
+</div>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./assets/curio_ui.js"></script>
+<script src="./assets/cues.js"></script>
+<script type="module">
+import { clamp, lerp, seg, ss } from 'lemo/lib';
+import { initBelumWorld } from './assets/belum_3d.js';
+
+const UI = window.CurioUI;
+const {
+  W, H, PAL, FONT_TE, FONT_LAT,
+  evalCam, makeProjector, drawMap,
+  drawRoundRect, drawShadowCard, drawSplitFlapHUD,
+  drawInfoCard, drawSubtitlePill, drawBrandBadge
+} = UI;
+
+// 161.05s audio + ~1.95s hold
+window.DUR = 163.0;
+
+window.EV = [
+  { t: 0.25,   type: 'flip' },   // 3.2 KM Hook
+  { t: 8.80,   type: 'whoosh' }, // 2D Atlas -> 3D Limestone Maze Reveal
+  { t: 13.30,  type: 'ding' },   // Bilam -> Belum Village Etymology
+  { t: 28.50,  type: 'whoosh' }, // India Plains Scale -> 3D Chitravati Flow
+  { t: 41.00,  type: 'thump' },  // Black Limestone Dissolution
+  { t: 59.10,  type: 'flip' },   // 1884 Robert Bruce Foote
+  { t: 71.80,  type: 'whoosh' }, // 1982 Herbert Daniel Gebauer (3,229m Map)
+  { t: 90.20,  type: 'ding' },   // 4500 BCE + Buddhist/Jain Meditation Hall
+  { t: 103.90, type: 'thump' },  // 150 ft Patalaganga O2 Challenge
+  { t: 117.40, type: 'whoosh' }, // 2002 APTDC Vertical O2 Air-Shafts Tech
+  { t: 134.10, type: 'flip' },   // 4-Episode Heritage Series Wrap
+  { t: 143.30, type: 'whoosh' }, // Ep 5 Finale Tease: 1,000 MW Solar Park
+  { t: 155.20, type: 'ding' },   // Comment SOLAR CTA
+];
+
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const hud = hudCanvas.getContext('2d');
+
+const world = initBelumWorld(glCanvas);
+
+// 2D Atlas Camera Keyframes using CurioUI's spanLon schema (Kolimigundla / Belum Village: 15.1025 N, 78.1114 E)
+const CAM_KEYS = [
+  { t: 0.0,  lat: 18.5,    lon: 79.0,    spanLon: 34.0 },
+  { t: 3.5,  lat: 15.8,    lon: 78.3,    spanLon: 11.5 },
+  { t: 7.5,  lat: 15.1025, lon: 78.1114, spanLon: 4.8  },
+  { t: 10.5, lat: 15.1025, lon: 78.1114, spanLon: 3.6  },
+];
+
+// Dynamic measured-width helper pill
+function drawPill(ctx, cx, y, text, bg, fg = '#FFFDF7', font = `700 22px ${FONT_LAT}`, padX = 28, h = 44) {
+  ctx.save();
+  ctx.font = font;
+  const tw = ctx.measureText(text).width;
+  const w = tw + padX * 2;
+  drawRoundRect(ctx, cx - w / 2, y, w, h, h / 2);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.fillStyle = fg;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, cx, y + h / 2 + 1);
+  ctx.restore();
+}
+
+// Stroked Shadow Card helper wrapping CurioUI drawShadowCard + border accent
+function drawBorderedCard(ctx, x, y, w, h, r, bg = PAL.cardBg, borderColor = null, alpha = 1) {
+  drawShadowCard(ctx, x, y, w, h, r, bg, alpha);
+  if (borderColor) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    drawRoundRect(ctx, x, y, w, h, r);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = borderColor;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// 3D-tracked floating callout tag (clamped strictly inside y=340..1200)
+function drawPinTag(ctx, px, py, te, en, accent = PAL.crimson, alpha = 1) {
+  if (alpha <= 0.02) return;
+  if (px < 40 || px > W - 40 || py < 340 || py > 1200) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  ctx.font = `800 24px ${FONT_TE}`;
+  const wTe = ctx.measureText(te).width;
+  ctx.font = `700 18px ${FONT_LAT}`;
+  const wEn = ctx.measureText(en).width;
+  const bw = Math.max(wTe, wEn) + 48;
+  const bh = 78;
+
+  ctx.beginPath();
+  ctx.arc(px, py, 7, 0, Math.PI * 2);
+  ctx.fillStyle = accent;
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#FFFDF7';
+  ctx.stroke();
+
+  const bx = clamp(px - bw / 2, 42, W - bw - 42);
+  const by = py > 480 ? py - bh - 20 : py + 20;
+
+  ctx.beginPath();
+  ctx.moveTo(px, py);
+  ctx.lineTo(clamp(px, bx + 20, bx + bw - 20), by + (py > 480 ? bh : 0));
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  drawBorderedCard(ctx, bx, by, bw, bh, 14, 'rgba(255,252,245,0.96)', accent, alpha);
+
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `800 24px ${FONT_TE}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(te, bx + bw / 2, by + 30);
+
+  ctx.fillStyle = accent;
+  ctx.font = `700 17px ${FONT_LAT}`;
+  ctx.fillText(en, bx + bw / 2, by + 62);
+  ctx.restore();
+}
+
+function spring(x) {
+  const u = clamp(x, 0, 1);
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  return 1 - Math.exp(-7.5 * u) * Math.cos(10.5 * u);
+}
+
+function drawKarstTelemetryStrip(ctx, t) {
+  // Remocn cave engineering KPI bar (29..117s, clears etymology & 2002 O2 blueprint!)
+  const a = ss(seg(t, 29.0, 30.2)) * (1 - ss(seg(t, 116.5, 117.4)));
+  if (a <= 0.02) return;
+
+  const s = spring(seg(t, 29.0, 30.8));
+  const items = [
+    { lbl: 'MAPPED LENGTH', val: '3,229 M', col: '#0284C7', active: true },
+    { lbl: 'HUMAN TRACES', val: '4500 BCE', col: '#B45309', active: t >= 90.0 },
+    { lbl: 'PATALAGANGA', val: '150 FT DEEP', col: '#DC2626', active: t >= 104.0 },
+  ];
+  const bw = 312, gap = 22, y = 1138;
+  const startX = (W - (bw * 3 + gap * 2)) / 2;
+  ctx.save();
+  items.forEach((it, i) => {
+    const x = startX + i * (bw + gap);
+    ctx.save();
+    ctx.globalAlpha = a * clamp(s, 0.05, 1) * (it.active ? 1.0 : 0.35);
+    drawShadowCard(ctx, x, y, bw, 98, 18, 'rgba(18, 28, 42, 0.92)', 1);
+    drawRoundRect(ctx, x, y, bw, 98, 18);
+    ctx.strokeStyle = it.active ? it.col : 'rgba(148,163,184,0.3)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = `700 14px ${FONT_LAT}`;
+    ctx.fillText(it.lbl, x + bw / 2, y + 34);
+    ctx.fillStyle = it.active ? '#FFFFFF' : '#94A3B8';
+    ctx.font = `900 28px ${FONT_LAT}`;
+    ctx.fillText(it.val, x + bw / 2, y + 74);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------
+// 2D REELS 1–3 FEATURE CARDS & DIAGRAMS (All cleanly below SplitFlapHUD y=324)
+// ------------------------------------------------------------------
+function drawEtymologyAndScaleOverlay(ctx, t, alpha) {
+  if (alpha <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Clean parchment overlay starting at y=346 (leaving SplitFlapHUD crisp & uncovered!)
+  ctx.fillStyle = 'rgba(242, 238, 229, 0.90)';
+  ctx.fillRect(0, 346, W, 940);
+
+  if (t < 28.4) {
+    const cx = 64, cy = 368, cw = W - 128, ch = 350;
+    drawBorderedCard(ctx, cx, cy, cw, ch, 22, '#FFFDF7', PAL.crimson, alpha);
+
+    drawPill(ctx, W / 2, cy + 24, 'NAME ETYMOLOGY · SANSKRIT ROOT', PAL.crimson, '#FFFDF7', `700 18px ${FONT_LAT}`, 22, 34);
+
+    const boxes = [
+      { label: 'సంస్కృతం "బిలం"', sub: 'SANSKRIT · BILAM (CAVE)', bg: '#FEF3C7', bd: '#D97706', fg: '#92400E' },
+      { label: 'బెలూం గుహలు', sub: 'EVOLVED NAME · BELUM', bg: '#FEE2E2', bd: '#B91C1C', fg: '#991B1B' },
+      { label: 'బెలూం విలేజ్', sub: 'KOLIMIGUNDLA · NANDYAL', bg: '#DCFCE7', bd: '#15803D', fg: '#166534' }
+    ];
+    const bw = 270, bh = 156, gap = 26;
+    const startX = W / 2 - (3 * bw + 2 * gap) / 2;
+    boxes.forEach((b, i) => {
+      const bx = startX + i * (bw + gap);
+      const by = cy + 88;
+      const reveal = ss(seg(t, 14.0 + i * 3.5, 16.0 + i * 3.5));
+      ctx.save();
+      ctx.globalAlpha = alpha * Math.max(0.28, reveal);
+      drawRoundRect(ctx, bx, by, bw, bh, 16);
+      ctx.fillStyle = b.bg;
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = b.bd;
+      ctx.stroke();
+
+      ctx.fillStyle = b.fg;
+      ctx.font = `800 26px ${FONT_TE}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(b.label, bx + bw / 2, by + 72);
+
+      ctx.font = `700 15px ${FONT_LAT}`;
+      ctx.fillText(b.sub, bx + bw / 2, by + 114);
+
+      if (i < 2) {
+        ctx.fillStyle = PAL.ink;
+        ctx.font = `800 28px ${FONT_LAT}`;
+        ctx.fillText('→', bx + bw + gap / 2, by + 80);
+      }
+      ctx.restore();
+    });
+
+    ctx.fillStyle = PAL.muted;
+    ctx.font = `700 22px ${FONT_TE}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('కొలిమిగుండ్ల మండలం (నంద్యాల జిల్లా) · స్థానిక గ్రామం పేరు కూడా "బెలూం"', W / 2, cy + 306);
+  }
+
+  const scaleA = ss(seg(t, 20.5, 22.8));
+  if (scaleA > 0.02) {
+    ctx.save();
+    ctx.globalAlpha = alpha * scaleA;
+    const cy2 = 750, ch2 = 410;
+    drawBorderedCard(ctx, 64, cy2, W - 128, ch2, 22, '#FFFDF7', '#1D4ED8', alpha * scaleA);
+
+    drawPill(ctx, W / 2, cy2 + 24, 'INDIA NATURAL CAVE SYSTEMS · SCALE', '#1E3A8A', '#FFFDF7', `700 18px ${FONT_LAT}`, 22, 34);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = PAL.muted;
+    ctx.font = `700 22px ${FONT_LAT}`;
+    ctx.fillText('#1  KREM LIAT PRAH (MEGHALAYA HILLS) · ~31 KM', 102, cy2 + 116);
+    drawRoundRect(ctx, 102, cy2 + 130, W - 204, 38, 10);
+    ctx.fillStyle = '#CBD5E1';
+    ctx.fill();
+    drawRoundRect(ctx, 102, cy2 + 130, (W - 204) * 0.94, 38, 10);
+    ctx.fillStyle = '#64748B';
+    ctx.fill();
+
+    ctx.fillStyle = PAL.crimson;
+    ctx.font = `800 25px ${FONT_TE}`;
+    ctx.fillText('#2  బెలూం గుహలు · 3,229 మీ. (LONGEST IN INDIAN PLAINS!)', 102, cy2 + 232);
+    drawRoundRect(ctx, 102, cy2 + 246, W - 204, 46, 12);
+    ctx.fillStyle = '#FEE2E2';
+    ctx.fill();
+    const fillW = (W - 204) * 0.56 * ss(seg(t, 22.0, 26.5));
+    drawRoundRect(ctx, 102, cy2 + 246, Math.max(24, fillW), 46, 12);
+    ctx.fillStyle = PAL.crimson;
+    ctx.fill();
+
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `700 20px ${FONT_LAT}`;
+    ctx.fillText('150 FT MAX DEPTH  ·  BLACK CUDDAPAH KARST LIMESTONE', 102, cy2 + 354);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function draw2DBlueprintShaftCard(ctx, t) {
+  const a = ss(seg(t, 117.5, 119.5)) * (1 - ss(seg(t, 133.5, 134.5)));
+  if (a <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+
+  // Docked cleanly at y=352 (below SplitFlapHUD y=324!), leaving y=620..1240 open for 3D air-shafts
+  const bx = 54, by = 352, bw = W - 108, bh = 250;
+  drawBorderedCard(ctx, bx, by, bw, bh, 20, 'rgba(255,253,247,0.95)', '#0284C7', a);
+
+  drawPill(ctx, W / 2, by + 14, '2002 APTDC ENGINEERING · CROSS-SECTION', '#0369A1', '#FFFDF7', `700 17px ${FONT_LAT}`, 20, 30);
+
+  const cols = [
+    { title: 'VERTICAL O₂ SHAFTS', sub: 'పైన రంధ్రాలు · ఫ్రెష్ ఎయిర్', c: '#0284C7' },
+    { title: 'DRAINAGE CHANNELS', sub: 'నీటి ప్రవాహ నియంత్రణ', c: '#0D9488' },
+    { title: 'COOL LED TECH', sub: 'రాళ్ళకు హీట్ లేని లైటింగ్', c: '#D97706' },
+  ];
+  const cw = 290, gap = 22;
+  const sx = W / 2 - (3 * cw + 2 * gap) / 2;
+  cols.forEach((col, idx) => {
+    const cx = sx + idx * (cw + gap);
+    const cy = by + 62;
+    drawRoundRect(ctx, cx, cy, cw, 162, 14);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = col.c;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = col.c;
+    ctx.font = `800 20px ${FONT_LAT}`;
+    ctx.fillText(col.title, cx + cw / 2, cy + 56);
+
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `700 20px ${FONT_TE}`;
+    ctx.fillText(col.sub, cx + cw / 2, cy + 114);
+  });
+
+  ctx.restore();
+}
+
+function drawSeriesWrapStrip(ctx, t) {
+  const a = ss(seg(t, 134.1, 135.4)) * (1 - ss(seg(t, 142.8, 143.8)));
+  if (a <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+
+  ctx.fillStyle = 'rgba(242, 238, 229, 0.94)';
+  ctx.fillRect(0, 346, W, 940);
+
+  drawBorderedCard(ctx, 54, 368, W - 108, 860, 24, '#FFFDF7', PAL.ink, a);
+  drawPill(ctx, W / 2, 396, 'NANDYAL DISTRICT HERITAGE SERIES · EP 1 TO 4', PAL.ink, '#FFFDF7', `700 18px ${FONT_LAT}`, 24, 36);
+
+  const eps = [
+    { ep: 'EPISODE 1', loc: 'BANAGANAPALLE', te: '1908 అరుంధతి కోట', en: '400-Yr Old Nawab Palace & Fort', c: '#9E2A2B' },
+    { ep: 'EPISODE 2', loc: 'BANAGANAPALLE · VAJRAGIRI', te: '140 కోట్ల ఏళ్ల వజ్రాలు', en: 'Ancient Kimberlite & Pipe Mines', c: '#B45309' },
+    { ep: 'EPISODE 3', loc: 'JWALAPURAM VALLEY', te: '74,000 ఏళ్ల అగ్నిపర్వత బూడిద', en: 'Toba Supervolcano Tephra Layer', c: '#374151' },
+    { ep: 'EPISODE 4 · NOW', loc: 'KOLIMIGUNDLA · BELUM VILLAGE', te: '3.2 కి.మీ బెలూం గుహలు!', en: 'Natural Limestone Karst & O₂ Tech', c: '#0284C7', active: true },
+  ];
+
+  eps.forEach((item, i) => {
+    const ry = 468 + i * 182;
+    const rev = ss(seg(t, 134.1 + i * 1.4, 135.1 + i * 1.4));
+    ctx.save();
+    ctx.globalAlpha = a * Math.max(0.25, rev);
+    drawRoundRect(ctx, 92, ry, W - 184, 156, 18);
+    ctx.fillStyle = item.active ? '#E0F2FE' : '#FAF7F0';
+    ctx.fill();
+    ctx.lineWidth = item.active ? 4 : 2;
+    ctx.strokeStyle = item.c;
+    ctx.stroke();
+
+    drawRoundRect(ctx, 118, ry + 22, 230, 36, 10);
+    ctx.fillStyle = item.c;
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF7';
+    ctx.font = `800 18px ${FONT_LAT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(item.ep, 233, ry + 46);
+
+    ctx.fillStyle = PAL.muted;
+    ctx.font = `700 17px ${FONT_LAT}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(item.loc, W - 118, ry + 46);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `800 30px ${FONT_TE}`;
+    ctx.fillText(item.te, 118, ry + 100);
+
+    ctx.fillStyle = item.c;
+    ctx.font = `700 20px ${FONT_LAT}`;
+    ctx.fillText(item.en, 118, ry + 134);
+    ctx.restore();
+  });
+
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------
+// MAIN FRAME RENDER LOOP
+// ------------------------------------------------------------------
+function render(t) {
+  world.update(t);
+  hud.clearRect(0, 0, W, H);
+
+  // Beat 1 (0..10.5s): Reels 1-3 Cream Parchment Map zooming to Kolimigundla / Belum Village
+  const mapAlpha = t < 8.5 ? 1 : clamp(1 - (t - 8.5) / 2.0, 0, 1);
+  if (mapAlpha > 0.01) {
+    hud.save();
+    hud.globalAlpha = mapAlpha;
+    hud.fillStyle = PAL.ocean;
+    hud.fillRect(0, 0, W, H);
+
+    const cam = evalCam(CAM_KEYS, t);
+    const proj = makeProjector(cam, 0.49);
+    drawMap(hud, proj, {
+      highlightIds: ['IND'],
+      showStates: true,
+      highlightState: 'Andhra Pradesh'
+    });
+
+    // CurioUI proj takes (lon, lat) -> (78.1114, 15.1025)!
+    const pt = proj(78.1114, 15.1025);
+    const pulse = (t * 0.9) % 1;
+    hud.beginPath();
+    hud.arc(pt[0], pt[1], 18 + pulse * 58, 0, Math.PI * 2);
+    hud.strokeStyle = `rgba(217, 30, 42, ${0.85 * (1 - pulse)})`;
+    hud.lineWidth = 4;
+    hud.stroke();
+
+    const dashR = lerp(18, 66, ss(seg(t, 2.8, 7.8)));
+    hud.save();
+    hud.setLineDash([8, 6]);
+    hud.beginPath();
+    hud.ellipse(pt[0] + 12, pt[1] + 8, dashR * 1.4, dashR * 0.72, 0.35, 0, Math.PI * 2);
+    hud.strokeStyle = 'rgba(217, 30, 42, 0.78)';
+    hud.lineWidth = 3.5;
+    hud.stroke();
+    hud.restore();
+
+    hud.beginPath();
+    hud.arc(pt[0], pt[1], 11, 0, Math.PI * 2);
+    hud.fillStyle = PAL.crimson;
+    hud.fill();
+    hud.lineWidth = 4;
+    hud.strokeStyle = '#FFFDF7';
+    hud.stroke();
+
+    const tagY = clamp(pt[1] - 96, 350, 1150);
+    drawPill(hud, pt[0], tagY, 'BELUM VILLAGE · KOLIMIGUNDLA MANDAL', PAL.ink, '#FFFDF7', `800 20px ${FONT_LAT}`, 26, 42);
+    drawPill(hud, pt[0], tagY + 48, '3.2 KM UNDERGROUND KARST MAZE', PAL.crimson, '#FFFDF7', `800 19px ${FONT_LAT}`, 22, 36);
+
+    hud.restore();
+  }
+
+  // Top Brand Badge + Dynamic SplitFlap HUD (max 5 chars so suffix always stays inside card)
+  drawBrandBadge(hud, 'EP 4 · NANDYAL');
+
+  if (t < 13.3) {
+    drawSplitFlapHUD(hud, 'బెలూం గుహలు', 'KOLIMIGUNDLA · AP', ['3', '.', '2', 'K', 'M'], 'MAZE', 'NANDYAL DISTRICT');
+  } else if (t < 28.5) {
+    drawSplitFlapHUD(hud, 'బిలం -> బెలూం', 'SANSKRIT ORIGIN', ['B', 'I', 'L', 'A', 'M'], 'CAVE', 'BELUM VILLAGE');
+  } else if (t < 59.0) {
+    drawSplitFlapHUD(hud, 'చిత్రావతి ప్రవాహం', 'BLACK LIMESTONE', ['K', 'A', 'R', 'S', 'T'], 'ROCK', 'CUDDAPAH STONE');
+  } else if (t < 71.8) {
+    drawSplitFlapHUD(hud, 'రాబర్ట్ బ్రూస్ ఫుట్', 'BRITISH GEOLOGIST', ['1', '8', '8', '4'], 'DOC', 'FIRST RECORDED');
+  } else if (t < 90.0) {
+    drawSplitFlapHUD(hud, 'హెర్బర్ట్ గెబౌర్', 'GERMAN EXPEDITION', ['3', '2', '2', '9', 'M'], '1982', 'FULL MAPPING');
+  } else if (t < 103.8) {
+    drawSplitFlapHUD(hud, 'ప్రాచీన ఆనవాళ్లు', 'MEDITATION HALL', ['4', '5', '0', '0'], 'BCE', 'BUDDHIST & JAIN');
+  } else if (t < 117.4) {
+    drawSplitFlapHUD(hud, 'పాతాళగంగ లోతు', 'DEEP WATER STREAM', ['1', '5', '0', 'F', 'T'], 'DEEP', 'O2 ENG CHALLENGE');
+  } else if (t < 134.0) {
+    drawSplitFlapHUD(hud, 'ఆక్సిజన్ టెక్నాలజీ', 'APTDC O2 SHAFTS', ['2', '0', '0', '2'], 'TECH', 'VENTILATION + LED');
+  } else if (t < 143.0) {
+    drawSplitFlapHUD(hud, 'నంద్యాల సిరీస్', '4 HIDDEN WONDERS', ['E', 'P', '0', '4'], 'DONE', 'KOLIMIGUNDLA');
+  } else {
+    drawSplitFlapHUD(hud, 'సీరీస్ ఫైనల్ · EP 5', 'NANDYAL–KURNOOL', ['1', '0', '0', '0'], 'MW', 'COMMENT SOLAR');
+  }
+
+  // Full-screen 2D Curio Overlays
+  const etymAlpha = ss(seg(t, 13.3, 14.3)) * (1 - ss(seg(t, 28.0, 29.0)));
+  drawEtymologyAndScaleOverlay(hud, t, etymAlpha);
+
+  draw2DBlueprintShaftCard(hud, t);
+  drawSeriesWrapStrip(hud, t);
+
+  // 3D-Projected Labels inside active 3D shots
+  const hidePins = etymAlpha > 0.15 || (t >= 134.0 && t <= 143.2) || t < 8.5;
+  if (!hidePins) {
+    if (t >= 37.8 && t <= 58.6) {
+      const pTop = world.project(-4.8, 2.2, -1.2);
+      if (pTop) drawPinTag(hud, pTop[0], pTop[1], 'స్టాలక్టైట్స్ (పైనుంచి)', 'STALACTITES · HANGING ROCK', '#D97706', ss(seg(t, 49.5, 52.0)));
+
+      const pBot = world.project(5.5, -1.6, -0.5);
+      if (pBot) drawPinTag(hud, pBot[0], pBot[1], 'స్టాలగ్మైట్స్ (కిందినుంచి)', 'STALAGMITES · RISING SPIKES', PAL.crimson, ss(seg(t, 52.2, 54.5)));
+
+      const pWat = world.project(0.0, -4.6, 0.2);
+      if (pWat) drawPinTag(hud, pWat[0], pWat[1], 'చిత్రావతి నది వాటర్ ఫ్లో', 'DISSOLVED BLACK LIMESTONE', '#0284C7', ss(seg(t, 41.0, 44.0)));
+    }
+
+    if (t >= 72.5 && t <= 89.5) {
+      const pMap = world.project(0.2, -2.1, -1.5);
+      if (pMap) drawPinTag(hud, pMap[0], pMap[1], '3,229 మీ. ల్యాబరింత్ మ్యాప్', '1982 GEBAUER EXPEDITION', '#0284C7', ss(seg(t, 78.5, 81.0)));
+    }
+
+    if (t >= 90.5 && t <= 103.3) {
+      const pMed = world.project(-7.2, 0.6, -2.2);
+      if (pMed) drawPinTag(hud, pMed[0], pMed[1], 'బుద్ధిస్ట్ & జైన్ మెడిటేషన్ హాల్', '4500 BCE RELICS & POTTERY', '#B45309', ss(seg(t, 92.2, 95.0)));
+    }
+
+    if (t >= 104.5 && t <= 116.8) {
+      const pPat = world.project(0.0, -4.8, -0.4);
+      if (pPat) drawPinTag(hud, pPat[0], pPat[1], '150 అడుగుల లోతు: పాతాళగంగ', 'PATALAGANGA STREAM · LOW O₂', PAL.crimson, ss(seg(t, 105.5, 108.5)));
+    }
+
+    if (t >= 120.0 && t <= 133.5) {
+      const pO2 = world.project(-0.4, -1.65, 1.8);
+      if (pO2) drawPinTag(hud, pO2[0], pO2[1], 'ఆక్సిజన్ ఎయిర్ షాఫ్ట్ (2002)', 'VERTICAL DRILLED VENTILATION', '#0284C7', ss(seg(t, 122.0, 124.5)));
+
+      const pLed = world.project(6.3, -1.78, 1.0);
+      if (pLed) drawPinTag(hud, pLed[0], pLed[1], 'కూల్ LED & డ్రైనేజ్', 'PROTECTED CAVERN LIGHTING', '#0D9488', ss(seg(t, 127.5, 130.0)));
+    }
+
+    if (t >= 143.8) {
+      const pSol = world.project(0.0, 33.2, -1.5);
+      if (pSol) drawPinTag(hud, pSol[0], pSol[1], '1,000 MW అల్ట్రా-మెగా సోలార్!', 'EPISODE 5 FINALE · COMMENT SOLAR', '#1D4ED8', ss(seg(t, 146.0, 149.0)));
+    }
+  }
+
+  // Bottom CurioUI Info Card (y = H - 255)
+  const cardY = H - 255;
+  if (t < 13.3) {
+    drawInfoCard(hud, 54, cardY, W - 108, '3.2 కి.మీ అండర్‌గ్రౌండ్ కేవ్ మేజ్!', 'నంద్యాల జిల్లా కొలిమిగుండ్ల మండలం బెలూం విలేజ్ కిందే!', 'Kolimigundla Mandal · Belum Village, Nandyal District', PAL.crimson, 1);
+  } else if (t < 28.5) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'సంస్కృతం "బిలం" -> బెలూం విలేజ్!', 'ఇండియాలో 2nd లార్జెస్ట్ · ప్లెయిన్స్‌లో #1 లాంగెస్ట్ గుహలు', 'Longest Natural Caves in Indian Plains (3,229m)', '#1E3A8A', 1);
+  } else if (t < 59.0) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'పురాతన చిత్రావతి నది చెక్కిన గుహలు!', 'నల్ల కడప రాయిని కరిగించి తయారు చేసిన స్టాలక్టైట్స్ & స్టాలగ్మైట్స్', 'Black Cuddapah Limestone Karst Formations', '#B45309', 1);
+  } else if (t < 71.8) {
+    drawInfoCard(hud, 54, cardY, W - 108, '1884: రాబర్ట్ బ్రూస్ ఫుట్ ఫస్ట్ నోట్!', 'బ్రిటిష్ జియాలజిస్ట్ డాక్యుమెంట్ చేసినా అసలు సైజ్ మిస్టరీగానే ఉంది', 'Documented in 1884 · Full Scale Remained Unknown', '#374151', 1);
+  } else if (t < 90.0) {
+    drawInfoCard(hud, 54, cardY, W - 108, '1982: 3,229 మీటర్ల మ్యాప్ వెలుగులోకి!', 'జర్మన్ ఎక్స్‌ప్లోరర్ హెర్బర్ట్ డేనియల్ గెబౌర్ టీమ్ కంప్లీట్ సర్వే', 'Herbert Daniel Gebauer Expedition Mapping', '#0284C7', 1);
+  } else if (t < 103.8) {
+    drawInfoCard(hud, 54, cardY, W - 108, '4500 BC మనుషుల వస్తువులు & మంక్స్!', 'బుద్ధిస్ట్, జైన్ సన్యాసులు మెడిటేషన్ చేసిన ప్రాచీన గుహల హాల్', 'Prehistoric Pottery & Ancient Meditation Hall', '#B45309', 1);
+  } else if (t < 117.4) {
+    drawInfoCard(hud, 54, cardY, W - 108, '150 అడుగుల లోతులో పాతాళగంగ!', 'అంత లోతులో పర్యాటకులు సేఫ్‌గా ఊపిరి పీల్చడం పెద్ద ఛాలెంజ్', 'Engineering Fresh Oxygen 150 ft Below Ground', PAL.crimson, 1);
+  } else if (t < 134.0) {
+    drawInfoCard(hud, 54, cardY, W - 108, '2002 APTDC ఆక్సిజన్ ఎయిర్-షాఫ్ట్ టెక్!', 'వెర్టికల్ వెంటిలేషన్, డ్రైనేజ్ & నాన్-థర్మల్ LED లైటింగ్ ఏర్పాటు', 'Zero Rock Damage · Engineered Cave Ventilation', '#0284C7', 1);
+  } else if (t < 143.0) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'నంద్యాల 4 చారిత్రక వింతలు!', '1908 కోట · 140Cr వజ్రాలు · 74K బూడిద · 3.2km బెలూం గుహలు', 'Nandyal Hidden Engineering & Heritage Series (Ep 1–4)', PAL.ink, 1);
+  } else {
+    drawInfoCard(hud, 54, cardY, W - 108, 'సీరీస్ ఫైనల్: 1,000 MW సోలార్ పార్క్!', 'నెక్స్ట్ పార్ట్ కోసం "సోలార్" అని కామెంట్ చేసి @dotwhyfolio ఫాలో అవ్వండి', 'Comment SOLAR · Follow @dotwhyfolio', '#1D4ED8', 1);
+  }
+
+  // Remocn Cave Telemetry KPI Strip
+  drawKarstTelemetryStrip(hud, t);
+
+  // Subtitle Pill at y = 1365
+  drawSubtitlePill(hud, t, window.CUES);
+}
+
+window.render = render;
+render(0);
+window.READY = true;
+</script>
+</body>
+</html>

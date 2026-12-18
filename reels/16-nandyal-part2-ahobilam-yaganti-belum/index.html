@@ -1,0 +1,916 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face { font-family: 'Ramabhadra'; src: url('assets/fonts/Ramabhadra-Regular.ttf') format('truetype'); }
+  @font-face { font-family: 'NotoSansTelugu'; src: url('assets/fonts/NotoSansTelugu.ttf') format('truetype'); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1920px; overflow: hidden; background: #DFD5C0; }
+  canvas { position: absolute; inset: 0; width: 1080px; height: 1920px; display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/",
+    "lemo/lib": "/core/lib.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="gl" width="1080" height="1920"></canvas>
+<canvas id="hud" width="1080" height="1920"></canvas>
+
+<script src="assets/ap_districts_28.js"></script>
+<script src="assets/curio_ui.js"></script>
+<script src="assets/dotwhy_avatar.js"></script>
+<script src="assets/voice_env.js"></script>
+<script src="assets/cues.js"></script>
+
+<script type="module">
+import * as THREE from 'three';
+import { buildStoneMaterials, buildArundhatiKotaPalace } from './assets/arundhati_3d.js';
+import {
+  buildPart2Materials, makeWorldBox, buildNandiStatue,
+  buildDravidianGopuram, buildTouringSUV
+} from './assets/part2_architectures_3d.js';
+
+const W = 1080, H = 1920;
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const ctx = hudCanvas.getContext('2d');
+
+window.DUR = 73.15;
+window.READY = false;
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const easeOutBack = (x) => {
+  const t = clamp(x, 0, 1);
+  const c1 = 1.70158, c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+};
+
+// --- Renderer & Arundhati-Kota Sky Dome Atmosphere ---
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.07;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#DDE6EC');
+scene.fog = new THREE.Fog('#E2E8ED', 28, 95);
+
+const skyGeo = new THREE.SphereGeometry(125, 24, 16);
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  uniforms: {
+    topColor: { value: new THREE.Color('#A8C7DF') },
+    midColor: { value: new THREE.Color('#DFEAEE') },
+    botColor: { value: new THREE.Color('#E8DCC4') },
+  },
+  vertexShader: `varying vec3 vW; void main(){ vec4 p=modelMatrix*vec4(position,1.0); vW=p.xyz; gl_Position=projectionMatrix*viewMatrix*p; }`,
+  fragmentShader: `
+    varying vec3 vW; uniform vec3 topColor, midColor, botColor;
+    void main(){
+      float h = normalize(vW).y;
+      vec3 c = h > 0.08 ? mix(midColor, topColor, smoothstep(0.08, 0.50, h)) : mix(botColor, midColor, smoothstep(-0.15, 0.08, h));
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
+scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+const camera = new THREE.PerspectiveCamera(37, W / H, 0.15, 220);
+
+const hemi = new THREE.HemisphereLight('#F6F9FC', '#A99272', 1.18);
+scene.add(hemi);
+
+const sun = new THREE.DirectionalLight('#FFF5E2', 2.35);
+sun.position.set(-14, 24, 15);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 75;
+sun.shadow.camera.left = -18;
+sun.shadow.camera.right = 18;
+sun.shadow.camera.top = 18;
+sun.shadow.camera.bottom = -18;
+sun.shadow.bias = -0.0004;
+scene.add(sun);
+
+const fillLight = new THREE.DirectionalLight('#C8DCF0', 0.65);
+fillLight.position.set(14, 10, -14);
+scene.add(fillLight);
+
+// --- Materials (Reusing arundhati_3d.js + realistic PBR + photo-matched colors) ---
+const arundhatiMats = buildStoneMaterials();
+const mats = buildPart2Materials();
+const emeraldPoolMat = new THREE.MeshStandardMaterial({ color: 0x0F766E, roughness: 0.16, metalness: 0.22 });
+const royalBlueMat = new THREE.MeshStandardMaterial({ color: 0x1D4ED8, roughness: 0.45, metalness: 0.20 });
+const steelBlueMat = new THREE.MeshStandardMaterial({ color: 0x0284C7, roughness: 0.35, metalness: 0.40 });
+const sandyStoneMat = new THREE.MeshStandardMaterial({ color: 0xD6CBB8, roughness: 0.85 });
+const charcoalRockMat = new THREE.MeshStandardMaterial({ color: 0x4A4642, roughness: 0.90 });
+const whiteCoatMat = new THREE.MeshStandardMaterial({ color: 0xF8FAFC, roughness: 0.72 });
+const fawnCoatMat = new THREE.MeshStandardMaterial({ color: 0xC69C6D, roughness: 0.78 });
+const polyTealMat = new THREE.MeshStandardMaterial({ color: 0x0D9488, roughness: 0.55 });
+const limeBedrockMat = new THREE.MeshStandardMaterial({ color: 0xCFCAC0, roughness: 0.88 });
+
+// --- 1. Spacious Exact Nandyal District Extruded 3D Map (16.5x Real Scale = ~22x22u!) ---
+const groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(145, 145), mats.earth);
+groundPlane.rotation.x = -Math.PI / 2;
+groundPlane.position.y = -0.02;
+groundPlane.receiveShadow = true;
+scene.add(groundPlane);
+
+const mapGroup = new THREE.Group();
+scene.add(mapGroup);
+
+function lonLatToDiorama(lon, lat) {
+  return [(lon - 78.34) * 16.5, -(lat - 15.48) * 16.5];
+}
+if (window.AP_DISTRICTS_28) {
+  const nandyal = window.AP_DISTRICTS_28.find(d => d.name.includes('Nandyal'));
+  if (nandyal && nandyal.polys && nandyal.polys[0]) {
+    const shape = new THREE.Shape();
+    nandyal.polys[0].forEach((pt, idx) => {
+      const [px, pz] = lonLatToDiorama(pt[0], pt[1]);
+      if (idx === 0) shape.moveTo(px, -pz);
+      else shape.lineTo(px, -pz);
+    });
+    const slabGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.30, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05, bevelSegments: 2 });
+    slabGeo.rotateX(-Math.PI / 2);
+    const slab = new THREE.Mesh(slabGeo, [mats.earth, arundhatiMats.stoneMat]);
+    slab.receiveShadow = true; slab.castShadow = true;
+    mapGroup.add(slab);
+  }
+}
+
+// Gentle Nallamala Green Hill Border along far East Nandyal (leaves Ahobilam ridge unobstructed!)
+[[8.4, -4.5, 1.3, 1.1], [8.8, 1.8, 1.4, 1.2], [8.6, 8.8, 1.2, 1.0]].forEach(([hx, hz, r, h]) => {
+  const hill = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), mats.forestDark);
+  hill.scale.set(1.1, h / r, 1.2);
+  hill.position.set(hx, 0.32 + h * 0.35, hz);
+  hill.castShadow = true; scene.add(hill);
+});
+
+function addRealisticTree(parent, x, y, z, s = 1.0, withMangoes = false) {
+  const g = new THREE.Group();
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.026 * s, 0.042 * s, 0.17 * s, 7), mats.wood);
+  trunk.position.y = 0.085 * s; trunk.castShadow = true; g.add(trunk);
+  const c1 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.15 * s, 1), mats.forestLight);
+  c1.position.y = 0.23 * s; c1.castShadow = true; g.add(c1);
+  const c2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.11 * s, 1), mats.forestDark);
+  c2.position.set(0.06 * s, 0.28 * s, -0.04 * s); c2.castShadow = true; g.add(c2);
+  if (withMangoes) {
+    [[0.09, 0.20, 0.08], [-0.08, 0.25, 0.07], [0.03, 0.19, -0.10]].forEach(mp => {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(0.028 * s, 6, 6), mats.mango);
+      m.position.set(mp[0] * s, mp[1] * s, mp[2] * s); g.add(m);
+    });
+  }
+  g.position.set(x, y, z);
+  parent.add(g);
+}
+
+// --- 2. All 7 Photo-Matched Landmark Clusters at Exact Nandyal Map Coordinates ---
+const stops = [];
+
+function makePad(x, y, z, r = 1.15, mat = mats.earth) {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  const pad = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.06, 0.09, 36), mat);
+  pad.position.y = 0.045; pad.receiveShadow = true; pad.castShadow = true;
+  g.add(pad);
+  const model = new THREE.Group();
+  model.position.y = 0.09;
+  g.add(model);
+  scene.add(g);
+  return { root: g, model, pos: new THREE.Vector3(x, y + 0.09, z) };
+}
+
+// STOP 1 (Place 9/25): Rollapadu Wildlife Sanctuary (0.45, -4.25) — Photo Match: 4-Leg Open Steel Truss Watchtower + External Stair + Two-Tone Male Blackbucks + Acacia!
+const wildlifeActors = [];
+{
+  const s = makePad(0.45, 0.30, -4.25, 1.25, mats.savannah);
+  const m = s.model;
+
+  // Authentic Open Dark-Steel Truss Lattice Watchtower (3 structural bays high + angled stair + corrugated roof!)
+  const tx = -0.45, tz = -0.38;
+  [[-0.14, -0.14], [0.14, -0.14], [-0.14, 0.14], [0.14, 0.14]].forEach(([cx, cz]) => {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.015, 0.68, 6), mats.steel);
+    leg.position.set(tx + cx, 0.34, tz + cz); leg.castShadow = true; m.add(leg);
+  });
+  for (let b = 0; b < 3; b++) {
+    const by = 0.22 + b * 0.21;
+    const collar = makeWorldBox(0.30, 0.02, 0.30, mats.steel);
+    collar.position.set(tx, by, tz); m.add(collar);
+  }
+  // Angled external steel staircase & handrail
+  const stair = makeWorldBox(0.12, 0.03, 0.66, mats.steel);
+  stair.position.set(tx + 0.22, 0.34, tz + 0.08); stair.rotation.x = -0.82; m.add(stair);
+  // Top railed viewing deck + pitched corrugated roof canopy on 4 posts
+  const deck = makeWorldBox(0.36, 0.03, 0.36, mats.steel); deck.position.set(tx, 0.68, tz); m.add(deck);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.12, 4), mats.terracotta);
+  roof.rotation.y = Math.PI / 4; roof.position.set(tx, 0.88, tz); roof.castShadow = true; m.add(roof);
+  [[-0.14, -0.14], [0.14, -0.14], [-0.14, 0.14], [0.14, 0.14]].forEach(([cx, cz]) => {
+    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.16, 6), mats.steel);
+    p.position.set(tx + cx, 0.76, tz + cz); m.add(p);
+  });
+
+  // Flat-top thorny acacia trees
+  [[0.58, -0.45, 1.05], [0.68, 0.32, 0.92], [-0.66, 0.38, 0.88]].forEach(t => {
+    const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.034, 0.26 * t[2], 6), mats.wood);
+    tr.position.set(t[0], 0.13 * t[2], t[1]); tr.castShadow = true; m.add(tr);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.28 * t[2], 0.09 * t[2], 0.065 * t[2], 10), mats.forestLight);
+    cap.position.set(t[0], 0.27 * t[2], t[1]); cap.castShadow = true; m.add(cap);
+  });
+
+  // Two-Tone Male Blackbucks (Dark-brown upper + Crisp White belly + V-shaped Spiraled Horns!) & Fawn Female
+  [[0.02, 0.22, 0.35, true], [0.32, -0.05, -0.55, false]].forEach(([bx, bz, ry, isMale], i) => {
+    const buck = new THREE.Group();
+    const upperCoat = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.055, 0.072), isMale ? mats.blackStone : fawnCoatMat);
+    upperCoat.position.y = 0.155; upperCoat.castShadow = true; buck.add(upperCoat);
+    const whiteBelly = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.035, 0.068), whiteCoatMat);
+    whiteBelly.position.y = 0.115; buck.add(whiteBelly);
+    [[-0.065, -0.022], [-0.065, 0.022], [0.065, -0.022], [0.065, 0.022]].forEach(lg => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.007, 0.11, 6), whiteCoatMat);
+      leg.position.set(lg[0], 0.055, lg[1]); buck.add(leg);
+    });
+    const neck = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.11, 0.045), isMale ? mats.blackStone : fawnCoatMat);
+    neck.position.set(0.085, 0.20, 0); buck.add(neck);
+    if (isMale) {
+      [-0.018, 0.018].forEach(hz => {
+        const horn = new THREE.Mesh(new THREE.ConeGeometry(0.012, 0.16, 6), mats.blackStone);
+        horn.position.set(0.08, 0.31, hz); horn.rotation.z = 0.24; horn.rotation.x = hz > 0 ? 0.18 : -0.18; buck.add(horn);
+      });
+    }
+    buck.position.set(bx, 0, bz); buck.rotation.y = ry;
+    m.add(buck);
+    wildlifeActors.push({ mesh: buck, baseY: 0, phase: i * 1.9 });
+  });
+
+  // Great Indian Bustard
+  const gib = new THREE.Group();
+  const gibBody = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), arundhatiMats.stoneMat);
+  gibBody.scale.set(1.3, 0.85, 0.85); gibBody.position.y = 0.14; gib.add(gibBody);
+  const gibNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.025, 0.15, 8), whiteCoatMat);
+  gibNeck.position.set(0.07, 0.22, 0); gib.add(gibNeck);
+  gib.position.set(0.06, 0, -0.26); m.add(gib);
+
+  stops.push({
+    idx: 1, placesTotal: 9, titleTe: '9. రోళ్లపాడు శాంక్చురీ', titleEn: 'Rollapadu Sanctuary',
+    sub: 'BLACKBUCK • INDIAN BUSTARD', accent: '#CA8A04', tOn: 11.4,
+    anchor: s.pos, root: s.root, labelOffset: [0, 1.05, 0],
+    callouts: [
+      { wp: new THREE.Vector3(0.45 - 0.45, 0.39 + 0.86, -4.25 - 0.38), title: 'STEEL WATCHTOWER', sub: 'Open Truss Sanctuary Look-Out', side: -1 },
+      { wp: new THREE.Vector3(0.45 + 0.02, 0.39 + 0.25, -4.25 + 0.22), title: 'BLACKBUCK GRASSLAND', sub: 'Great Indian Bustard Habitat', side: 1 },
+    ]
+  });
+}
+
+// STOP 2 (Places 10–18/25): Mahanandi & Nava Nandulu (4.65, 0.15) — Photo Match: Gold Approach Arch + Cream 5-Tier Gopuram + Emerald Stepped Pushkarini Colonnade & Central Mandapam + Spacious Nava Nandulu!
+const navaShrines = [];
+{
+  const s = makePad(4.65, 0.30, 0.15, 2.25, mats.earth);
+  const m = s.model;
+
+  // Enclosed Square White Pillared Pushkarini Corridor + Emerald Spring Water Tank!
+  const court = makeWorldBox(1.54, 0.08, 1.38, arundhatiMats.plinthMat);
+  court.position.y = 0.04; m.add(court);
+  // 4-sided colonnade gallery framing the square emerald pool
+  [[0.18, -0.44, 0.86, 0.14], [0.18, 0.44, 0.86, 0.14], [-0.20, 0, 0.14, 0.86], [0.56, 0, 0.14, 0.86]].forEach(([px, pz, w, d]) => {
+    const corr = makeWorldBox(w, 0.16, d, arundhatiMats.stoneMat);
+    corr.position.set(px, 0.16, pz); m.add(corr);
+  });
+  const pool = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.04, 0.76), emeraldPoolMat);
+  pool.position.set(0.18, 0.09, 0); m.add(pool);
+  // 4-Pillared Central Pushkarini Mandapam with Cream Dravidian Dome!
+  const midPad = makeWorldBox(0.22, 0.06, 0.22, arundhatiMats.stoneMat);
+  midPad.position.set(0.18, 0.11, 0); m.add(midPad);
+  [[-0.075, -0.075], [0.075, -0.075], [-0.075, 0.075], [0.075, 0.075]].forEach(p => {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.13, 8), arundhatiMats.trimMat);
+    col.position.set(0.18 + p[0], 0.20, p[1]); m.add(col);
+  });
+  const midDome = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.12, 4), mats.gopuram);
+  midDome.position.set(0.18, 0.32, 0); midDome.rotation.y = Math.PI / 4; midDome.castShadow = true; m.add(midDome);
+
+  // Main Sanctum + Pale Cream 5-Tier East Rajagopuram + Yellow-Gold Outer Approach Gateway Arch!
+  const sanctum = makeWorldBox(0.42, 0.24, 0.48, mats.granite); sanctum.position.set(-0.46, 0.18, 0); m.add(sanctum);
+  for (let i = 0; i < 4; i++) {
+    const w = 0.34 - i * 0.065;
+    const tier = makeWorldBox(w, 0.085, w, i % 2 === 0 ? mats.gopuram : mats.gold);
+    tier.position.set(-0.46, 0.34 + i * 0.085, 0); m.add(tier);
+  }
+  const gop = buildDravidianGopuram(mats, 0.36, 0.24, 5, mats.gopuram);
+  gop.rotation.y = Math.PI / 2; gop.position.set(0.66, 0.08, 0); m.add(gop);
+  // Bright Yellow-Gold Outer Approach Gate Arch (+X)
+  const goldArchL = makeWorldBox(0.08, 0.26, 0.08, mats.gold); goldArchL.position.set(0.92, 0.18, -0.18); m.add(goldArchL);
+  const goldArchR = goldArchL.clone(); goldArchR.position.z = 0.18; m.add(goldArchR);
+  const goldLintel = makeWorldBox(0.10, 0.08, 0.46, mats.gold); goldLintel.position.set(0.92, 0.32, 0); m.add(goldLintel);
+
+  // 8 Spacious Nava Nandulu Satellite Shrines ringing at radius 1.75 (zero crowding!)
+  for (let idx = 0; idx < 8; idx++) {
+    const ang = (idx / 8) * Math.PI * 2 - Math.PI / 2;
+    const rx = Math.cos(ang) * 1.75, rz = Math.sin(ang) * 1.55;
+    const ng = new THREE.Group();
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.20, 0.06, 16), mats.granite);
+    base.position.y = 0.03; base.castShadow = true; ng.add(base);
+    const cella = makeWorldBox(0.16, 0.13, 0.16, arundhatiMats.stoneMat);
+    cella.position.y = 0.125; ng.add(cella);
+    const tower = new THREE.Mesh(new THREE.ConeGeometry(0.115, 0.17, 4), mats.terracotta);
+    tower.position.y = 0.27; tower.rotation.y = Math.PI / 4; tower.castShadow = true; ng.add(tower);
+    const nandi = buildNandiStatue(mats, 0.55);
+    nandi.position.set(0.12, 0.06, 0); ng.add(nandi);
+    ng.position.set(rx, 0, rz);
+    m.add(ng);
+    navaShrines.push({ g: ng, idx });
+  }
+
+  stops.push({
+    idx: 2, placesTotal: 18, titleTe: '10–18. మహానంది & నవ నందులు', titleEn: 'Mahanandi + Nava Nandulu',
+    sub: '9 NANDI SHRINES • EMERALD TANK', accent: '#0D9488', tOn: 14.6,
+    anchor: s.pos, root: s.root, labelOffset: [0, 1.35, 0],
+    callouts: [
+      { wp: new THREE.Vector3(4.65 + 0.18, 0.39 + 0.35, 0.15), title: 'EMERALD PUSHKARINI', sub: '1,500-Yr Perennial Spring Tank', side: 1 },
+      { wp: new THREE.Vector3(4.65 + 0.66, 0.39 + 0.95, 0.15), title: 'NAVA NANDULU (9)', sub: 'Cream Rajagopuram & 9 Shrines', side: -1 },
+    ]
+  });
+}
+
+// STOP 3 (Places 19–20/25): Lower & Upper Ahobilam + Ugra Sthambham (5.35, 5.55) — Photo Match: Pale Cream 5-Tier Lower Gopuram + Polychrome Upper Gorge Shrine + Charcoal-Grey Split Spire!
+{
+  const s = makePad(5.35, 0.30, 5.55, 1.35, mats.earth);
+  const m = s.model;
+
+  // Lower Ahobilam Fortified Stone Prakaram + Pale Cream 5-Tier Rajagopuram
+  const lowWall = makeWorldBox(0.98, 0.16, 0.74, mats.granite); lowWall.position.set(-0.38, 0.08, 0.50); m.add(lowWall);
+  const lowMandapa = makeWorldBox(0.58, 0.12, 0.42, arundhatiMats.stoneMat); lowMandapa.position.set(-0.38, 0.20, 0.42); m.add(lowMandapa);
+  const lowGop = buildDravidianGopuram(mats, 0.36, 0.24, 5, mats.gopuram); lowGop.position.set(-0.38, 0.16, 0.82); m.add(lowGop);
+
+  // Steep Forested Nallamala Gorge Cliff Ridge BEHIND Upper Ahobilam & Supporting Ugra Sthambham!
+  const cliffRidge = makeWorldBox(1.42, 0.92, 0.46, charcoalRockMat);
+  cliffRidge.position.set(0.26, 0.46, -0.44); m.add(cliffRidge);
+  [[-0.35, 0.72, -0.45, 0.28], [0.78, 0.68, -0.42, 0.28]].forEach(([cx, cy, cz, cr]) => {
+    const crag = new THREE.Mesh(new THREE.DodecahedronGeometry(cr, 1), mats.forestDark);
+    crag.scale.set(1.1, 0.9, 0.9); crag.position.set(cx, cy, cz); crag.castShadow = true; m.add(crag);
+  });
+  for (let st = 0; st < 6; st++) {
+    const step = makeWorldBox(0.18, 0.04, 0.12, arundhatiMats.trimMat);
+    step.position.set(lerp(-0.18, 0.18, st / 5), lerp(0.22, 0.52, st / 5), lerp(0.56, 0.18, st / 5)); m.add(step);
+  }
+  const upTerrace = makeWorldBox(0.68, 0.46, 0.44, mats.granite); upTerrace.position.set(0.22, 0.23, 0.08); m.add(upTerrace);
+  const upShrine = makeWorldBox(0.42, 0.22, 0.34, arundhatiMats.stoneMat); upShrine.position.set(0.22, 0.57, 0.10); m.add(upShrine);
+  const upGop = buildDravidianGopuram(mats, 0.30, 0.20, 3, polyTealMat); upGop.position.set(0.22, 0.68, 0.10); m.add(upGop);
+
+  // Iconic Dark Charcoal-Grey Stratified UGRA STHAMBHAM Monolith Rising Cleanly Above the Cliff Ridge!
+  const splitL = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.20, 0.98, 7), charcoalRockMat);
+  splitL.position.set(0.14, 1.38, -0.42); splitL.rotation.z = 0.07; splitL.castShadow = true; m.add(splitL);
+  const splitR = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.18, 0.86, 7), charcoalRockMat);
+  splitR.position.set(0.36, 1.32, -0.40); splitR.rotation.z = -0.09; splitR.castShadow = true; m.add(splitR);
+  const ugraFlag = makeWorldBox(0.10, 0.06, 0.01, mats.mango); ugraFlag.position.set(0.16, 1.90, -0.42); m.add(ugraFlag);
+  const ugraGlow = new THREE.PointLight(0xF59E0B, 1.6, 2.2); ugraGlow.position.set(0.25, 1.75, -0.10); m.add(ugraGlow);
+  addRealisticTree(m, -0.82, 0, -0.25, 1.0); addRealisticTree(m, 0.82, 0, 0.38, 0.92);
+
+  stops.push({
+    idx: 3, placesTotal: 20, titleTe: '19–20. దిగువ & ఎగువ అహోబిలం', titleEn: 'Ahobilam & Ugra Sthambham',
+    sub: 'NAVA NARASIMHA • SPLIT PEAK', accent: '#B45309', tOn: 21.8,
+    anchor: s.pos, root: s.root, labelOffset: [0, 2.05, 0],
+    callouts: [
+      { wp: new THREE.Vector3(5.35 + 0.24, 0.39 + 1.65, 5.55 - 0.41), title: 'UGRA STHAMBHAM', sub: 'Split Charcoal Monolith Spire', side: 1 },
+      { wp: new THREE.Vector3(5.35 - 0.38, 0.39 + 0.95, 5.55 + 0.82), title: 'LOWER & UPPER AHOBILAM', sub: 'Cream & Polychrome Gorge Shrines', side: -1 },
+    ]
+  });
+}
+
+// STOP 4 (Place 21/25): Nandavaram Chowdeswari Devi Temple (-0.25, 0.85) — Photo Match: Tall 7-Tier Saffron/Cream Polychrome Gopuram + Royal-Blue Canopy Shed & Parapet!
+{
+  const s = makePad(-0.25, 0.30, 0.85, 1.05, mats.earth);
+  const m = s.model;
+  const plinth = makeWorldBox(1.16, 0.12, 0.94, arundhatiMats.plinthMat); plinth.position.y = 0.06; m.add(plinth);
+  const mandapa = makeWorldBox(0.62, 0.22, 0.56, arundhatiMats.stoneMat); mandapa.position.set(-0.12, 0.23, 0); m.add(mandapa);
+  // Royal-Blue Parapet Railings & Sprawling Blue Corrugated Courtyard Canopy (exact Bing photo!)
+  const blueParapet = makeWorldBox(0.64, 0.05, 0.58, royalBlueMat); blueParapet.position.set(-0.12, 0.36, 0); m.add(blueParapet);
+  const canopy = makeWorldBox(0.46, 0.03, 0.72, royalBlueMat); canopy.position.set(0.42, 0.34, 0); canopy.rotation.z = -0.10; m.add(canopy);
+  [[0.58, -0.30], [0.58, 0.30], [0.24, -0.30], [0.24, 0.30]].forEach(([px, pz]) => {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.24, 6), mats.steel);
+    post.position.set(px, 0.22, pz); m.add(post);
+  });
+  // Tall Slender 7-Tier Saffron-Ochre Polychrome Raja Gopuram!
+  const gop = buildDravidianGopuram(mats, 0.36, 0.24, 7, mats.mango);
+  gop.rotation.y = Math.PI / 2; gop.position.set(0.24, 0.12, 0); m.add(gop);
+  const koneru = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.04, 0.36), emeraldPoolMat); koneru.position.set(-0.56, 0.04, 0.44); m.add(koneru);
+
+  stops.push({
+    idx: 4, placesTotal: 21, titleTe: '21. నందవరం చౌడేశ్వరి దేవి', titleEn: 'Nandavaram Chowdeswari',
+    sub: '7-TIER GOPURAM • SHAKTI SHRINE', accent: '#DC2626', tOn: 31.7,
+    anchor: s.pos, root: s.root, labelOffset: [0, 1.45, 0],
+    callouts: [
+      { wp: new THREE.Vector3(-0.25 + 0.24, 0.39 + 1.25, 0.85), title: '7-TIER SAFFRON GOPURAM', sub: '16th-Century Shakti Shrine', side: -1 },
+      { wp: new THREE.Vector3(-0.25 + 0.42, 0.39 + 0.38, 0.85 + 0.20), title: 'BLUE CANOPY MANDAPAM', sub: 'Nandavaram Courtyard', side: 1 },
+    ]
+  });
+}
+
+// STOP 5 (Place 22/25): Yaganti Temple & 3 Caves (-4.45, 1.55) — Photo Match: Rugged Stratified Reddish-Brown Limestone Cliff & 3 Caves + Slender Sandy-Grey 5-Tier Gopuram + Terracotta-Rimmed Emerald Pushkarini & Central Shikara!
+{
+  const s = makePad(-4.45, 0.30, 1.55, 1.25, mats.earth);
+  const m = s.model;
+
+  // Towering Rugged Reddish-Orange & Grey-Brown Stratified Limestone Cliff with 3 Caves!
+  const cliff = makeWorldBox(1.62, 1.02, 0.48, mats.erramala); cliff.position.set(0, 0.51, -0.50); m.add(cliff);
+  [[-0.55, 0.92, -0.52, 0.36], [0.05, 1.04, -0.52, 0.42], [0.58, 0.88, -0.50, 0.34]].forEach(([cx, cy, cz, cr]) => {
+    const crag = new THREE.Mesh(new THREE.DodecahedronGeometry(cr, 1), mats.erramala);
+    crag.scale.set(1.2, 0.65, 0.9); crag.position.set(cx, cy, cz); crag.castShadow = true; m.add(crag);
+  });
+  [-0.50, 0.0, 0.50].forEach(cx => {
+    const cave = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.24, 10), mats.blackStone);
+    cave.rotation.x = Math.PI / 2; cave.position.set(cx, 0.44, -0.24); m.add(cave);
+  });
+
+  // Square Emerald-Green Stepped Pushkarini Framed by Terracotta-Red Parapet Corridors + Central Mandapam!
+  const tankBorder = makeWorldBox(0.86, 0.08, 0.66, mats.terracotta); tankBorder.position.set(0.38, 0.04, 0.18); m.add(tankBorder);
+  const pushkarini = new THREE.Mesh(new THREE.BoxGeometry(0.70, 0.05, 0.52), emeraldPoolMat); pushkarini.position.set(0.38, 0.07, 0.18); m.add(pushkarini);
+  const cPad = makeWorldBox(0.22, 0.06, 0.22, sandyStoneMat); cPad.position.set(0.38, 0.10, 0.18); m.add(cPad);
+  [[-0.07, -0.07], [0.07, -0.07], [-0.07, 0.07], [0.07, 0.07]].forEach(([px, pz]) => {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.13, 8), sandyStoneMat);
+    col.position.set(0.38 + px, 0.18, 0.18 + pz); m.add(col);
+  });
+  const cShikara = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.14, 4), mats.terracotta);
+  cShikara.position.set(0.38, 0.32, 0.18); cShikara.rotation.y = Math.PI / 4; m.add(cShikara);
+
+  // Slender Unpainted Pale Sandy-Grey 5-Tier Vijayanagara Stone Gopuram + Dwajastambham!
+  const temple = makeWorldBox(0.50, 0.22, 0.48, sandyStoneMat); temple.position.set(-0.38, 0.11, 0.14); m.add(temple);
+  const gop = buildDravidianGopuram(mats, 0.36, 0.24, 5, sandyStoneMat); gop.position.set(-0.38, 0.22, 0.14); m.add(gop);
+  const dwaja = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.024, 0.52, 8), sandyStoneMat); dwaja.position.set(-0.38, 0.26, 0.52); m.add(dwaja);
+
+  // Pillared Nandi Mandapam with Black-Granite Yaganti Nandi!
+  [[-0.10, 0.34], [0.22, 0.34], [-0.10, 0.62], [0.22, 0.62]].forEach(p => {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.24, 8), sandyStoneMat); col.position.set(p[0], 0.12, p[1]); m.add(col);
+  });
+  const mandapRoof = makeWorldBox(0.38, 0.05, 0.36, sandyStoneMat); mandapRoof.position.set(0.06, 0.26, 0.48); m.add(mandapRoof);
+  const yagantiNandi = buildNandiStatue(mats, 1.05); yagantiNandi.position.set(0.06, 0.0, 0.48); m.add(yagantiNandi);
+
+  stops.push({
+    idx: 5, placesTotal: 22, titleTe: '22. యాగంటి ఆలయం & 3 గుహలు', titleEn: 'Yaganti Temple & 3 Caves',
+    sub: 'ERRAMALA CLIFF • EMERALD TANK', accent: '#EA580C', tOn: 36.2,
+    anchor: s.pos, root: s.root, labelOffset: [0, 1.35, 0],
+    callouts: [
+      { wp: new THREE.Vector3(-4.45, 0.39 + 1.08, 1.55 - 0.50), title: '3 ERRAMALA CAVES', sub: 'Agastya • Venkat • Veera Brahmam', side: 1 },
+      { wp: new THREE.Vector3(-4.45 + 0.38, 0.39 + 0.38, 1.55 + 0.18), title: 'SANDY STONE GOPURAM & TANK', sub: 'Central Mandapam & Nandi Belief', side: -1 },
+    ]
+  });
+}
+
+// STOP 6 (Place 23/25): Banaganapalli Fort = ARUNDHATI KOTA (-1.35, 3.65) — Exact 1908 Palace Reuse + GI Mango Orchard!
+{
+  const s = makePad(-1.35, 0.30, 3.65, 1.15, mats.earth);
+  const m = s.model;
+  const palace = buildArundhatiKotaPalace(arundhatiMats);
+  palace.scale.setScalar(0.072);
+  palace.rotation.y = 0.35;
+  m.add(palace);
+  addRealisticTree(m, 0.88, 0, -0.35, 0.95, true);
+  addRealisticTree(m, 0.90, 0, 0.32, 0.90, true);
+  addRealisticTree(m, -0.90, 0, 0.25, 0.95, true);
+
+  stops.push({
+    idx: 6, placesTotal: 23, titleTe: '23. బనగానపల్లె (అరుంధతి కోట)', titleEn: 'Arundhati Kota (Banaganapalli)',
+    sub: '1908 NAWAB PALACE • GI MANGO', accent: '#D97706', tOn: 43.7,
+    anchor: s.pos, root: s.root, labelOffset: [0, 1.25, 0],
+    callouts: [
+      { wp: new THREE.Vector3(-1.35, 0.39 + 0.85, 3.65), title: 'ARUNDHATI KOTA (1908)', sub: 'Twin Y-Staircase & 9 Arches', side: -1 },
+      { wp: new THREE.Vector3(-1.35 + 0.88, 0.39 + 0.35, 3.65 + 0.32), title: 'BANGINAPALLI MANGO GI', sub: 'Khas Bagh Royal Orchards', side: 1 },
+    ]
+  });
+}
+
+// STOP 7 (Places 24–25/25): Belum Caves (-3.65, 6.35) — Photo Match: Curved Pale-Grey Limestone Sinkhole Masonry Rim + Steel-Blue Pipe Railings + 150-ft Cutaway + Billa Surgam!
+{
+  const s = makePad(-3.65, 0.30, 6.35, 1.38, limeBedrockMat);
+  const m = s.model;
+  const cutW = 2.08, cutH = 0.90, cutD = 1.18;
+  const caveBack = makeWorldBox(cutW, cutH, 0.24, mats.narji); caveBack.position.set(0, cutH / 2, -cutD / 2 + 0.12); m.add(caveBack);
+  const caveL = makeWorldBox(0.24, cutH, cutD, mats.narji); caveL.position.set(-cutW / 2 + 0.12, cutH / 2, 0); m.add(caveL);
+  const caveR = caveL.clone(); caveR.position.x = cutW / 2 - 0.12; m.add(caveR);
+  const caveFloor = makeWorldBox(cutW, 0.08, cutD, mats.narji); caveFloor.position.set(0, 0.04, 0); m.add(caveFloor);
+
+  const patal = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.04, 0.50), mats.water); patal.position.set(0.26, 0.09, 0.15); m.add(patal);
+  const roofRight = makeWorldBox(1.36, 0.12, cutD, limeBedrockMat); roofRight.position.set(0.36, cutH + 0.06, 0); m.add(roofRight);
+  const roofLeft = makeWorldBox(0.32, 0.12, cutD, limeBedrockMat); roofLeft.position.set(-0.88, cutH + 0.06, 0); m.add(roofLeft);
+
+  // Curved Stepped Circular Masonry Sinkhole Rim on Top!
+  const sinkRim = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.055, 8, 20, Math.PI * 1.4), sandyStoneMat);
+  sinkRim.rotation.x = Math.PI / 2; sinkRim.position.set(-0.56, cutH + 0.14, 0.10); m.add(sinkRim);
+
+  // Concrete Entrance Steps + Signature STEEL-BLUE Tubular Handrails Descending Underground!
+  for (let st = 0; st < 8; st++) {
+    const sx = -0.66 + st * 0.065, sy = cutH - st * 0.10;
+    const step = makeWorldBox(0.14, 0.04, 0.26, limeBedrockMat); step.position.set(sx, sy, 0.10); m.add(step);
+    if (st % 2 === 0) {
+      [-0.12, 0.12].forEach(rz => {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 6), steelBlueMat);
+        post.position.set(sx, sy + 0.08, 0.10 + rz); m.add(post);
+      });
+    }
+  }
+  [-0.12, 0.12].forEach(rz => {
+    const rail = makeWorldBox(0.78, 0.015, 0.015, steelBlueMat);
+    rail.position.set(-0.44, cutH - 0.25, 0.10 + rz); rail.rotation.z = -0.92; m.add(rail);
+  });
+
+  // Calcite Speleothem Stalactites & Stalagmites
+  [[-0.18, 0.05], [0.06, -0.15], [0.24, 0.18], [0.44, -0.10], [0.62, 0.14], [-0.06, 0.26]].forEach((sp, i) => {
+    const hTop = 0.22 + (i % 3) * 0.08;
+    const stalactite = new THREE.Mesh(new THREE.ConeGeometry(0.055, hTop, 8), mats.calcite);
+    stalactite.rotation.x = Math.PI; stalactite.position.set(sp[0], cutH - hTop / 2, sp[1]); m.add(stalactite);
+    const hBot = 0.18 + ((i + 1) % 3) * 0.07;
+    const stalagmite = new THREE.Mesh(new THREE.ConeGeometry(0.065, hBot, 8), mats.calcite);
+    stalagmite.position.set(sp[0] + 0.04, 0.08 + hBot / 2, sp[1] - 0.04); m.add(stalagmite);
+  });
+  const caveAmber = new THREE.PointLight(0xF59E0B, 3.0, 2.5); caveAmber.position.set(-0.1, 0.44, 0.25); m.add(caveAmber);
+  const caveCyan = new THREE.PointLight(0x06B6D4, 2.6, 2.2); caveCyan.position.set(0.45, 0.36, 0.25); m.add(caveCyan);
+
+  const billaArch = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.09, 6, 12, Math.PI), mats.narji);
+  billaArch.position.set(0.76, cutH + 0.12, -0.22); billaArch.castShadow = true; m.add(billaArch);
+
+  stops.push({
+    idx: 7, placesTotal: 25, titleTe: '24–25. బెలుం & బిల్లా సుర్గం', titleEn: 'Belum Caves & Billa Surgam',
+    sub: '150 FT DEEP • BLUE-RAIL SINKHOLE', accent: '#0284C7', tOn: 50.4,
+    anchor: s.pos, root: s.root, labelOffset: [0, 1.35, 0],
+    callouts: [
+      { wp: new THREE.Vector3(-3.65 - 0.44, 0.39 + 0.95, 6.35 + 0.10), title: '150 FT SINKHOLE & BLUE RAILS', sub: '3.22 km Karst Limestone Caverns', side: -1 },
+      { wp: new THREE.Vector3(-3.65 + 0.76, 0.39 + 1.20, 6.35 - 0.22), title: 'BILLA SURGAM ARCH', sub: 'Prehistoric Paleolithic Site', side: 1 },
+    ]
+  });
+}
+
+// --- 3. Real Paved Highway Sweeping Across Exact Nandyal District Map (Zero Crossing!) ---
+function buildFlatRibbonGeo(curve, segs, halfWidth, yElev) {
+  const pos = [], uvs = [], idx = [];
+  let dist = 0, prevPt = null;
+  for (let i = 0; i <= segs; i++) {
+    const u = i / segs;
+    const pt = curve.getPointAt(u);
+    if (prevPt) dist += pt.distanceTo(prevPt);
+    prevPt = pt;
+    const tan = curve.getTangentAt(u).setY(0).normalize();
+    const right = new THREE.Vector3(-tan.z, 0, tan.x).multiplyScalar(halfWidth);
+    pos.push(pt.x - right.x, yElev, pt.z - right.z);
+    pos.push(pt.x + right.x, yElev, pt.z + right.z);
+    uvs.push(dist * 0.25, 0);
+    uvs.push(dist * 0.25, 1);
+    if (i < segs) {
+      const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+      idx.push(a, b, c, b, d, c);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+const highwayPts = [
+  new THREE.Vector3(0.45,  0.34, -2.75), // Stop 1: Rollapadu road front
+  new THREE.Vector3(2.45,  0.34, -2.10),
+  new THREE.Vector3(3.15,  0.34, -0.45),
+  new THREE.Vector3(2.85,  0.34, 1.85),  // Stop 2: Mahanandi west/south entrance
+  new THREE.Vector3(4.15,  0.34, 3.65),
+  new THREE.Vector3(3.95,  0.34, 6.25),  // Stop 3: Ahobilam approach
+  new THREE.Vector3(1.85,  0.34, 3.25),
+  new THREE.Vector3(0.65,  0.34, 1.65),  // Stop 4: Nandavaram road front
+  new THREE.Vector3(-2.15, 0.34, 0.85),
+  new THREE.Vector3(-4.45, 0.34, 3.05),  // Stop 5: Yaganti front approach
+  new THREE.Vector3(-3.15, 0.34, 4.55),
+  new THREE.Vector3(-1.35, 0.34, 5.05),  // Stop 6: Arundhati Kota (Banaganapalli) front
+  new THREE.Vector3(-2.25, 0.34, 6.65),
+  new THREE.Vector3(-2.15, 0.34, 7.65),  // Stop 7: Belum Caves sinkhole approach
+];
+const highwayCurve = new THREE.CatmullRomCurve3(highwayPts, false, 'catmullrom', 0.32);
+
+const roadMesh = new THREE.Mesh(buildFlatRibbonGeo(highwayCurve, 340, 0.22, 0.382), mats.road);
+roadMesh.receiveShadow = true; scene.add(roadMesh);
+
+const GPS_SAMPLES = 340;
+const gpsGeo = buildFlatRibbonGeo(highwayCurve, GPS_SAMPLES, 0.036, 0.390);
+const gpsMat = new THREE.MeshStandardMaterial({ color: 0xF97316, emissive: 0xEA580C, emissiveIntensity: 0.78, side: THREE.DoubleSide });
+const gpsMesh = new THREE.Mesh(gpsGeo, gpsMat); scene.add(gpsMesh);
+
+for (let m = 1; m <= 16; m++) {
+  const pt = highwayCurve.getPoint(m / 17);
+  const tan = highwayCurve.getTangent(m / 17);
+  const side = new THREE.Vector3(-tan.z, 0, tan.x).normalize().multiplyScalar(0.27);
+  const stone = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.10, 0.05), mats.mango);
+  stone.position.set(pt.x + side.x, 0.435, pt.z + side.z); scene.add(stone);
+}
+
+const suv = buildTouringSUV(mats);
+scene.add(suv);
+
+const STOP_ROAD_U = [0.00, 0.26, 0.44, 0.62, 0.78, 0.90, 0.98];
+function evalSuvU(t) {
+  if (t < stops[0].tOn) return 0.0;
+  for (let i = 0; i < stops.length; i++) {
+    const tArrive = stops[i].tOn;
+    const tNext = i < stops.length - 1 ? stops[i + 1].tOn : 62.6;
+    if (t >= tArrive && t < tNext) {
+      const driveWindow = Math.min(1.8, (tNext - tArrive) * 0.35);
+      const tStartDrive = tNext - driveWindow;
+      if (t <= tStartDrive || i === stops.length - 1) return STOP_ROAD_U[i];
+      return lerp(STOP_ROAD_U[i], STOP_ROAD_U[i + 1], smoothstep(tStartDrive, tNext, t));
+    }
+  }
+  return STOP_ROAD_U[STOP_ROAD_U.length - 1];
+}
+
+// --- 4. Viral Map-Chase Travel Arcs + Spacious Dwell Holds Across Real Nandyal District Map! ---
+const CAM_KEYS = [
+  // Viral Frame-1 Cold Open: start right over 150-ft Belum Cutaway Cavern -> sweep Yaganti & Ugra Sthambham -> full map overview!
+  { t: 0.0,   px: -1.45, py: 2.85, pz: 10.6, lx: -3.65, ly: 0.68, lz: 6.35 },
+  { t: 3.2,   px: -1.65, py: 3.45, pz:  8.4, lx: -3.10, ly: 0.62, lz: 3.80 },
+  { t: 6.4,   px:  2.80, py: 7.50, pz: 14.5, lx:  0.80, ly: 0.60, lz: 2.80 },
+  { t: 9.2,   px:  0.40, py: 24.8, pz: 30.0, lx:  0.30, ly: 0.45, lz: 1.20 },
+  { t: 10.4,  px:  0.20, py: 24.5, pz: 29.8, lx:  0.30, ly: 0.45, lz: 1.20 },
+
+  // Stop 1: Rollapadu Wildlife Sanctuary (0.45, -4.25)
+  { t: 11.6,  px: 2.6,   py: 2.65, pz: -0.6, lx: 0.45,  ly: 0.55, lz: -4.25 },
+  { t: 13.8,  px: 2.35,  py: 2.55, pz: -0.8, lx: 0.45,  ly: 0.55, lz: -4.25 },
+
+  // Map-Chase Swoop -> Stop 2: Mahanandi & 9 Nava Nandulu (4.65, 0.15)
+  { t: 14.5,  px: 4.0,   py: 6.8,  pz: 3.8,  lx: 2.8,   ly: 0.55, lz: -1.6 },
+  { t: 15.6,  px: 6.9,   py: 4.55, pz: 4.6,  lx: 4.65,  ly: 0.60, lz: 0.15 },
+  { t: 20.8,  px: 6.4,   py: 4.30, pz: 4.3,  lx: 4.65,  ly: 0.60, lz: 0.15 },
+
+  // Map-Chase Swoop -> Stop 3: Ahobilam & Ugra Sthambham (5.35, 5.55)
+  { t: 21.6,  px: 4.5,   py: 7.2,  pz: 7.6,  lx: 4.8,   ly: 0.70, lz: 3.2 },
+  { t: 22.8,  px: 3.0,   py: 4.45, pz: 10.4, lx: 5.35,  ly: 0.98, lz: 5.55 },
+  { t: 30.8,  px: 3.2,   py: 4.25, pz: 10.1, lx: 5.35,  ly: 0.98, lz: 5.55 },
+
+  // Map-Chase Swoop -> Stop 4: Nandavaram Chowdeswari (-0.25, 0.85)
+  { t: 31.6,  px: 2.2,   py: 7.5,  pz: 8.5,  lx: 1.8,   ly: 0.55, lz: 3.2 },
+  { t: 32.6,  px: 1.95,  py: 2.85, pz: 4.45, lx: -0.25, ly: 0.65, lz: 0.85 },
+  { t: 35.6,  px: 1.75,  py: 2.75, pz: 4.25, lx: -0.25, ly: 0.65, lz: 0.85 },
+
+  // Map-Chase Pan -> Stop 5: Yaganti & 3 Caves (-4.45, 1.55)
+  { t: 36.4,  px: -0.8,  py: 5.6,  pz: 6.2,  lx: -2.8,  ly: 0.60, lz: 1.55 },
+  { t: 37.3,  px: -2.25, py: 2.95, pz: 5.35, lx: -4.45, ly: 0.62, lz: 1.55 },
+  { t: 42.9,  px: -2.45, py: 2.85, pz: 5.15, lx: -4.45, ly: 0.62, lz: 1.55 },
+
+  // Stop 6: Banaganapalli Fort / Arundhati Kota (-1.35, 3.65)
+  { t: 44.3,  px: 0.95,  py: 2.85, pz: 7.25, lx: -1.35, ly: 0.62, lz: 3.65 },
+  { t: 49.6,  px: 0.65,  py: 2.75, pz: 7.05, lx: -1.35, ly: 0.62, lz: 3.65 },
+
+  // Map-Chase Swoop -> Stop 7: Belum Caves & Billa Surgam (-3.65, 6.35)
+  { t: 50.4,  px: -0.8,  py: 5.5,  pz: 8.8,  lx: -2.8,  ly: 0.60, lz: 5.2 },
+  { t: 51.5,  px: -1.45, py: 2.85, pz: 10.6, lx: -3.65, ly: 0.68, lz: 6.35 },
+  { t: 62.0,  px: -1.85, py: 2.70, pz: 10.4, lx: -3.65, ly: 0.68, lz: 6.35 },
+
+  // Finale Full Nandyal 25/25 Real Map Panorama (62.6 -> 73.15)
+  { t: 63.8,  px: 0.4,   py: 25.0, pz: 30.2, lx: 0.3,   ly: 0.45, lz: 1.2 },
+  { t: 73.15, px: -0.5,  py: 26.2, pz: 31.5, lx: 0.3,   ly: 0.45, lz: 1.2 },
+];
+
+function evalCam(t) {
+  let i = 0;
+  while (i < CAM_KEYS.length - 2 && t > CAM_KEYS[i + 1].t) i++;
+  const k0 = CAM_KEYS[i], k1 = CAM_KEYS[i + 1];
+  const u = smoothstep(k0.t, k1.t, t);
+  return {
+    px: lerp(k0.px, k1.px, u), py: lerp(k0.py, k1.py, u), pz: lerp(k0.pz, k1.pz, u),
+    lx: lerp(k0.lx, k1.lx, u), ly: lerp(k0.ly, k1.ly, u), lz: lerp(k0.lz, k1.lz, u),
+  };
+}
+
+function projectToScreen(v) {
+  const p = v.clone().project(camera);
+  return [(p.x * 0.5 + 0.5) * W, (-p.y * 0.5 + 0.5) * H];
+}
+
+function speechAmpAt(t) {
+  const env = window.VOICE_ENV || [];
+  const idx = Math.floor(t * 30);
+  return (idx >= 0 && idx < env.length) ? env[idx] : 0;
+}
+
+function drawPointerCallout(wp, title, sub, preferredSide = 1, alpha = 1) {
+  const [sx, sy] = projectToScreen(wp);
+  if (sy < 300 || sy > 1200 || sx < 40 || sx > W - 40) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = '800 17px system-ui, sans-serif';
+  const tw1 = ctx.measureText(title).width;
+  ctx.font = '700 15px system-ui, sans-serif';
+  const tw2 = ctx.measureText(sub).width;
+  const cw = Math.max(tw1, tw2) + 32;
+  const ch = 54;
+
+  let bx = clamp(sx + preferredSide * 45 - (preferredSide < 0 ? cw : 0), 48, W - cw - 48);
+  let by = clamp(sy - 96, 300, 1080);
+  if (bx + cw > 710 && by + ch > 1005) by = Math.min(by, 945);
+
+  const anchorX = bx + cw * 0.5;
+  const anchorY = by + ch;
+
+  ctx.strokeStyle = '#DC2626';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(anchorX, anchorY); ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath(); ctx.arc(sx, sy, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#DC2626'; ctx.lineWidth = 3; ctx.stroke();
+
+  ctx.shadowColor = 'rgba(20, 24, 34, 0.22)';
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+  ctx.beginPath(); ctx.roundRect(bx, by, cw, ch, 10); ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#DC2626';
+  ctx.beginPath(); ctx.roundRect(bx, by, 7, ch, [10, 0, 0, 10]); ctx.fill();
+
+  ctx.fillStyle = '#14161B';
+  ctx.font = '800 17px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(title, bx + 16, by + 23);
+  ctx.fillStyle = '#475569';
+  ctx.font = '700 14px system-ui, sans-serif';
+  ctx.fillText(sub, bx + 16, by + 43);
+  ctx.restore();
+}
+
+function renderScene(t) {
+  const c = evalCam(t);
+  camera.position.set(c.px, c.py, c.pz);
+  camera.lookAt(c.lx, c.ly, c.lz);
+  camera.updateMatrixWorld();
+
+  // All 7 landmark complexes stand populated immediately at t = 0.0 (zero empty slab opening!)
+  stops.forEach((st) => {
+    st.root.scale.setScalar(1.0);
+  });
+
+  wildlifeActors.forEach(w => {
+    w.mesh.position.y = w.baseY + Math.abs(Math.sin(t * 2.8 + w.phase)) * 0.05;
+  });
+  navaShrines.forEach((ns, i) => {
+    const glowU = clamp((t - (14.8 + i * 0.65)) / 0.35, 0, 1);
+    ns.g.scale.setScalar(0.88 + 0.20 * glowU);
+  });
+
+  const suvU = evalSuvU(t);
+  const suvPos = highwayCurve.getPoint(suvU);
+  const suvTan = highwayCurve.getTangent(suvU);
+  suv.position.set(suvPos.x, 0.39, suvPos.z);
+  suv.rotation.y = Math.atan2(-suvTan.z, suvTan.x);
+  suv.visible = t >= 10.5;
+
+  const drawIndexCount = Math.floor(suvU * GPS_SAMPLES) * 6;
+  gpsGeo.setDrawRange(0, Math.max(0, drawIndexCount));
+  gpsMesh.visible = suvU > 0.01;
+
+  let placesCompleted = 8;
+  let activeStop = null;
+  stops.forEach((st) => {
+    if (t >= st.tOn) {
+      placesCompleted = st.placesTotal;
+      activeStop = st;
+    }
+  });
+
+  renderer.render(scene, camera);
+
+  // --- HUD & Editorial Chrome ---
+  ctx.clearRect(0, 0, W, H);
+
+  ctx.save();
+  ctx.fillStyle = '#181A1F';
+  ctx.beginPath(); ctx.roundRect(48, 62, 470, 56, 28); ctx.fill();
+  ctx.fillStyle = '#EA580C';
+  ctx.beginPath(); ctx.arc(82, 90, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#FAF7F0';
+  ctx.font = '800 22px system-ui, sans-serif';
+  ctx.fillText('@DOTWHYFOLIO  |  17 WONDERS', 108, 98);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.strokeStyle = 'rgba(24,26,31,0.12)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.roundRect(650, 62, 382, 56, 28); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#181A1F';
+  ctx.font = '800 21px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`NANDYAL TOTAL  •  ${String(placesCompleted).padStart(2, '0')}/25`, 841, 97);
+  ctx.restore();
+
+  const isOutro = t >= 62.6;
+  const hudAccent = isOutro ? '#16A34A' : (activeStop ? activeStop.accent : '#B45309');
+  const hudTitleTe = isOutro ? 'నంద్యాల 25/25 పూర్తి!' : (activeStop ? activeStop.titleTe : '150 FT గుహ నుండి ఉగ్రస్తంభం!');
+  const hudSubEn = isOutro ? 'DAY 1 COMPLETE  •  CHOOSE DAY 2 DISTRICT!' : (activeStop ? `${activeStop.titleEn.toUpperCase()}  •  ${activeStop.sub}` : 'BELUM CAVES • YAGANTI • AHOBILAM • BANAGANAPALLE');
+  const hudTag = isOutro ? 'ALL 25 NANDYAL SPOTS DONE IN 2 PARTS!' : '17 HIDDEN WONDERS • REALISTIC 3D ROUTE MAP';
+  const chars = [String(Math.floor(placesCompleted / 10)), String(placesCompleted % 10), 'O', 'F', '2', '5'];
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(24,26,31,0.18)';
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetY = 8;
+  ctx.fillStyle = '#182235';
+  ctx.beginPath(); ctx.roundRect(48, 134, 984, 132, 22); ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 30px Ramabhadra, NotoSansTelugu, system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(hudTitleTe, 74, 184, 608);
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '700 17px system-ui, sans-serif';
+  ctx.fillText(hudSubEn, 74, 214, 608);
+
+  ctx.fillStyle = isOutro ? '#86EFAC' : '#FDBA74';
+  ctx.font = '800 16px system-ui, sans-serif';
+  ctx.fillText(hudTag, 74, 246, 608);
+
+  const tileW = 42, tileH = 60, gap = 7;
+  const startX = 1004 - (chars.length * (tileW + gap) + 12);
+  chars.forEach((ch, i) => {
+    const tx = startX + i * (tileW + gap);
+    const ty = 166;
+    ctx.fillStyle = i < 2 ? (isOutro ? '#DCFCE7' : '#FEF3C7') : '#FFFFFF';
+    ctx.beginPath(); ctx.roundRect(tx, ty, tileW, tileH, 9); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.12)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(tx, ty + tileH / 2); ctx.lineTo(tx + tileW, ty + tileH / 2); ctx.stroke();
+    ctx.fillStyle = '#14161B';
+    ctx.font = '900 32px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(ch, tx + tileW / 2, ty + 42);
+  });
+  ctx.restore();
+
+  if ((t >= 6.8 && t < 11.2) || isOutro) {
+    const placed = [];
+    stops.forEach((st) => {
+      const wp = new THREE.Vector3(st.anchor.x + st.labelOffset[0], st.anchor.y + st.labelOffset[1], st.anchor.z + st.labelOffset[2]);
+      const [sx, sy] = projectToScreen(wp);
+      if (sy < 305 || sy > 1220) return;
+      ctx.save();
+      ctx.font = '800 17px system-ui, sans-serif';
+      const bw = ctx.measureText(st.titleEn).width + 26;
+      let bx = clamp(sx - bw / 2, 48, W - bw - 48);
+      let by = clamp(sy - 42, 305, 1180);
+      if (bx + bw > 710 && by + 36 > 1005) by = Math.min(by, 965);
+      for (const p of placed) {
+        if (Math.abs(bx - p.x) < (bw + p.w) * 0.48 && Math.abs(by - p.y) < 40) by -= 44;
+      }
+      placed.push({ x: bx, y: by, w: bw });
+      ctx.fillStyle = 'rgba(20, 24, 34, 0.90)';
+      ctx.beginPath(); ctx.roundRect(bx, by, bw, 34, 10); ctx.fill();
+      ctx.strokeStyle = st.accent; ctx.lineWidth = 1.8; ctx.stroke();
+      ctx.fillStyle = '#FFFFFF'; ctx.textAlign = 'left'; ctx.fillText(st.titleEn, bx + 13, by + 23);
+      ctx.restore();
+    });
+  } else if (activeStop && activeStop.callouts) {
+    activeStop.callouts.forEach(c => drawPointerCallout(c.wp, c.title, c.sub, c.side, 1));
+  }
+
+  window.DotWhyAvatar.draw(ctx, 860, 1175, 96, t, speechAmpAt(t), {
+    label: '@DOTWHYFOLIO',
+    accent: hudAccent,
+  });
+
+  window.CurioUI.drawSubtitlePill(ctx, t, window.CUES);
+
+  let cardTitle = 'నంద్యాల 17 అద్భుతాలు!';
+  let cardTe = 'బెలుం కేవ్స్ • అహోబిలం • యాగంటి • నవ నందులు • కోట';
+  let cardEn = '17 MUST-SEE SPOTS  •  COMPLETE 25/25 ROUTE BY END';
+  if (activeStop && !isOutro) {
+    cardTitle = activeStop.titleTe;
+    cardTe = `${activeStop.titleEn} — ${activeStop.sub}`;
+    cardEn = `PROGRESS: ${activeStop.placesTotal} OF 25 PLACES  •  NANDYAL CIRCUIT`;
+  } else if (isOutro) {
+    cardTitle = 'DAY 1 నంద్యాల 25/25 పూర్తి!';
+    cardTe = 'ఈ రూట్ సేవ్ చేసుకొని Day 2 ఏ జిల్లా కావాలో కామెంట్ చేయండి!';
+    cardEn = 'SAVE ROUTE  •  COMMENT DAY 2 DISTRICT  •  @DOTWHYFOLIO';
+  }
+  window.CurioUI.drawInfoCard(ctx, 54, H - 255, W - 108, cardTitle, cardTe, cardEn, hudAccent, 1);
+}
+
+window.render = (t) => { renderScene(clamp(t, 0, window.DUR)); };
+document.fonts.ready.then(() => {
+  window.render(0);
+  window.READY = true;
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face { font-family: 'Ramabhadra'; src: url('assets/fonts/Ramabhadra-Regular.ttf') format('truetype'); }
+  @font-face { font-family: 'NotoSansTelugu'; src: url('assets/fonts/NotoSansTelugu.ttf') format('truetype'); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1920px; overflow: hidden; background: #A8B8C0; }
+  canvas { position: absolute; inset: 0; width: 1080px; height: 1920px; display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="gl" width="1080" height="1920"></canvas>
+<canvas id="hud" width="1080" height="1920"></canvas>
+
+<script type="module">
+import * as THREE from 'three';
+import {
+  buildGandikotaMaterials,
+  buildCanyonTerrain,
+  buildRockSpire,
+  buildGandikotaFortComplex,
+  buildFoliageInstanced,
+  buildCliffExplorers,
+  riverCenterX,
+  gandikotaHeight
+} from './assets/gandikota_3d.js';
+
+const W = 1080, H = 1920;
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const ctx = hudCanvas.getContext('2d');
+
+window.DUR = 40.0;
+window.READY = false;
+
+window.EV = [
+  { t: 0.00, type: 'swell' },
+  { t: 7.85, type: 'whoosh' },
+  { t: 8.00, type: 'thump' },
+  { t: 15.85, type: 'whoosh' },
+  { t: 16.00, type: 'thump' },
+  { t: 24.35, type: 'whoosh' },
+  { t: 24.50, type: 'thump' },
+  { t: 31.85, type: 'whoosh' },
+  { t: 32.00, type: 'ding' },
+];
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (x) => { const c = clamp(x, 0, 1); return c * c * (3 - 2 * c); };
+
+// --- Renderer, Golden-Hour Sky Dome & Atmospheric Mist ---
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.10;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#CAD7DC');
+scene.fog = new THREE.FogExp2('#CEDAD8', 0.0115);
+
+// Atmospheric sunrise / golden-hour gradient sky dome
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  uniforms: {
+    topColor: { value: new THREE.Color('#6F9EC4') },
+    midColor: { value: new THREE.Color('#CFE0E2') },
+    botColor: { value: new THREE.Color('#F2D2A9') },
+  },
+  vertexShader: `
+    varying vec3 vWorldPos;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorldPos = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 topColor;
+    uniform vec3 midColor;
+    uniform vec3 botColor;
+    varying vec3 vWorldPos;
+    void main() {
+      float h = clamp(normalize(vWorldPos).y * 1.4, -0.2, 1.0);
+      vec3 c = mix(botColor, midColor, smoothstep(-0.08, 0.25, h));
+      c = mix(c, topColor, smoothstep(0.25, 0.85, h));
+      gl_FragColor = vec4(c, 1.0);
+    }
+  `,
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(140, 24, 16), skyMat));
+
+const camera = new THREE.PerspectiveCamera(42, W / H, 0.3, 250);
+
+// Warm canyon sunlight + cool sky fill
+scene.add(new THREE.HemisphereLight('#DCECF5', '#5C4434', 1.25));
+
+const sunLight = new THREE.DirectionalLight('#FFE5BE', 2.45);
+sunLight.position.set(34, 28, 22);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(1024, 1024);
+sunLight.shadow.camera.near = 2;
+sunLight.shadow.camera.far = 140;
+sunLight.shadow.camera.left = -48;
+sunLight.shadow.camera.right = 48;
+sunLight.shadow.camera.top = 48;
+sunLight.shadow.camera.bottom = -48;
+sunLight.shadow.bias = -0.0006;
+scene.add(sunLight);
+
+const bounceLight = new THREE.DirectionalLight('#86BBD8', 0.65);
+bounceLight.position.set(-28, 12, -24);
+scene.add(bounceLight);
+
+// --- Build Gandikota 3D World ---
+const mats = buildGandikotaMaterials();
+scene.add(buildCanyonTerrain(mats));
+
+// Emerald Pennar River water surface
+const water = new THREE.Mesh(new THREE.PlaneGeometry(136, 136), mats.waterMat);
+water.rotation.x = -Math.PI / 2;
+water.position.y = 0.0;
+water.receiveShadow = true;
+scene.add(water);
+
+// Iconic Towering Red Quartzite Pillars & Gorge Spires
+scene.add(buildRockSpire(mats, riverCenterX(-11) - 5.8, -11.0, 10.2, 1.95, 11));
+scene.add(buildRockSpire(mats, riverCenterX(-14) - 9.4, -15.5, 5.8, 1.35, 22));
+scene.add(buildRockSpire(mats, riverCenterX(14) + 6.4, 14.0, 9.8, 1.95, 33));
+scene.add(buildRockSpire(mats, riverCenterX(18) + 8.6, 18.0, 7.4, 1.55, 44));
+scene.add(buildRockSpire(mats, riverCenterX(4) - 7.8, 4.0, 6.4, 1.35, 55));
+
+// 1123 CE Gandikota Fort, Temple & Jama Masjid
+scene.add(buildGandikotaFortComplex(mats));
+scene.add(buildFoliageInstanced(mats));
+scene.add(buildCliffExplorers());
+
+// --- 5-Shot Drone Camera Choreography (40.0s) ---
+const SHOTS = [
+  // Shot 1 (0..8s): Iconic Sculpted Quartzite Pillar & Emerald Gorge Opening
+  {
+    t0: 0.0, t1: 8.0,
+    p0: [-19.5, 20.0, -24.0], p1: [-15.8, 18.5, -18.5],
+    l0: [-5.5, 5.2, 8.0],     l1: [-4.5, 4.5, 14.0],
+    fov0: 44, fov1: 40,
+  },
+  // Shot 2 (8..16s): Dramatic Rim & Pennar S-Bend Gorge Panorama
+  {
+    t0: 8.0, t1: 16.0,
+    p0: [-14.5, 20.5, -18.0], p1: [-4.0, 18.5, -1.5],
+    l0: [-1.5, 4.5, 12.0],    l1: [4.5, 4.8, 22.0],
+    fov0: 44, fov1: 42,
+  },
+  // Shot 3 (16..24.5s): Wide Aerial Over Gandikota Fort Walls, Jama Masjid & Madhavaraya Temple
+  {
+    t0: 16.0, t1: 24.5,
+    p0: [3.0, 32.5, -28.0],   p1: [36.0, 30.5, 20.0],
+    l0: [22.0, 12.2, -5.0],   l1: [22.5, 12.2, -2.5],
+    fov0: 44, fov1: 42,
+  },
+  // Shot 4 (24.5..32s): Low-to-High Canyon Gorge Climb Past Towering Rock Spires
+  {
+    t0: 24.5, t1: 32.0,
+    p0: [1.5, 8.5, 30.0],     p1: [-3.5, 19.0, 14.0],
+    l0: [5.5, 7.5, 12.0],     l1: [-2.0, 6.0, -8.0],
+    fov0: 45, fov1: 42,
+  },
+  // Shot 5 (32..40s): Grand Canyon Bend + Fort Finale Pullout
+  {
+    t0: 32.0, t1: 40.0,
+    p0: [-13.5, 21.5, 24.5],  p1: [-21.0, 32.0, 36.5],
+    l0: [5.5, 7.5, -2.5],     l1: [6.0, 7.5, -3.5],
+    fov0: 44, fov1: 46,
+  },
+];
+
+function evalShotCam(t) {
+  for (const s of SHOTS) {
+    if (t <= s.t1 || s === SHOTS[SHOTS.length - 1]) {
+      const u = clamp((t - s.t0) / (s.t1 - s.t0), 0, 1);
+      // Smooth continuous drone glide (linear + gentle ease)
+      const e = u * 0.6 + smoothstep(u) * 0.4;
+      return {
+        px: lerp(s.p0[0], s.p1[0], e),
+        py: lerp(s.p0[1], s.p1[1], e),
+        pz: lerp(s.p0[2], s.p1[2], e),
+        lx: lerp(s.l0[0], s.l1[0], e),
+        ly: lerp(s.l0[1], s.l1[1], e),
+        lz: lerp(s.l0[2], s.l1[2], e),
+        fov: lerp(s.fov0, s.fov1, e),
+        shot: s,
+        u,
+      };
+    }
+  }
+}
+
+function projectToScreen(vec3) {
+  const v = vec3.clone().project(camera);
+  return [(v.x * 0.5 + 0.5) * W, (-v.y * 0.5 + 0.5) * H, v.z];
+}
+
+// --- Render Function ---
+function renderScene(t) {
+  // Subtle water ripple drift
+  mats.waterBump.offset.set(t * 0.018, -t * 0.025);
+
+  const cam = evalShotCam(t);
+  camera.fov = cam.fov;
+  camera.updateProjectionMatrix();
+  camera.position.set(cam.px, cam.py, cam.pz);
+  camera.lookAt(cam.lx, cam.ly, cam.lz);
+  camera.updateMatrixWorld();
+
+  renderer.render(scene, camera);
+
+  // --- 2D Cinematic Typography & @dotwhyfolio Safe-Zone HUD ---
+  ctx.clearRect(0, 0, W, H);
+
+  // Top Header Pill (y = 64..120)
+  ctx.save();
+  ctx.fillStyle = 'rgba(16, 22, 30, 0.78)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.roundRect(48, 64, 500, 54, 27); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#FACC15';
+  ctx.beginPath(); ctx.arc(80, 91, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 21px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('@DOTWHYFOLIO  |  ANDHRA PRADESH', 102, 99);
+
+  // Right Location Badge
+  ctx.fillStyle = 'rgba(16, 22, 30, 0.78)';
+  ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+  ctx.beginPath(); ctx.roundRect(732, 64, 300, 54, 27); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#FACC15';
+  ctx.font = '800 20px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('14.81°N · 78.28°E', 882, 98);
+  ctx.restore();
+
+  // Shot 1 & Shot 5 Hero Title ("GANDIKOTA / The Grand Canyon of India") matching reference reel
+  const showHero = (t < 7.6) || (t >= 32.3);
+  if (showHero) {
+    const a = t < 7.6
+      ? smoothstep(t / 0.55) * (1 - smoothstep((t - 6.8) / 0.7))
+      : smoothstep((t - 32.3) / 0.65);
+    if (a > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.textAlign = 'center';
+
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+      ctx.shadowBlur = 24;
+      ctx.shadowOffsetY = 6;
+      ctx.lineWidth = 10;
+      ctx.strokeStyle = 'rgba(15, 20, 28, 0.75)';
+      ctx.font = '900 108px system-ui, -apple-system, sans-serif';
+      ctx.strokeText('GANDIKOTA', W / 2, 368);
+      ctx.fillStyle = '#FACC15';
+      ctx.fillText('GANDIKOTA', W / 2, 368);
+
+      ctx.font = '700 40px Georgia, serif';
+      ctx.lineWidth = 6;
+      ctx.strokeText('The Grand Canyon of India', W / 2, 426);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText('The Grand Canyon of India', W / 2, 426);
+      ctx.restore();
+    }
+  }
+
+  // Shot 2..4 Floating 3D Landmark Callout Pins
+  const pins = [
+    { t0: 8.5, t1: 15.5, pos: [riverCenterX(-4), 1.5, -4], title: 'PENNAR RIVER GORGE', sub: '300 FT RED QUARTZITE CLIFFS', col: '#2DD4BF' },
+    { t0: 16.5, t1: 24.0, pos: [22.5, 15.2, -1.5], title: 'GANDIKOTA FORT & TEMPLE', sub: '1123 CE · PEMMASANI NAYAKS', col: '#FACC15' },
+    { t0: 17.5, t1: 24.0, pos: [21.0, 15.0, -9.5], title: 'JAMA MASJID', sub: '17TH CENTURY QUTB SHAHI', col: '#F97316' },
+    { t0: 25.0, t1: 31.5, pos: [riverCenterX(14) + 7.2, 16.8, 14.0], title: 'ERRAMALA QUARTZITE SPIRES', sub: 'CUDDAPAH SUPERGROUP', col: '#FB7185' },
+  ];
+
+  pins.forEach(pin => {
+    if (t < pin.t0 || t > pin.t1) return;
+    const a = smoothstep((t - pin.t0) / 0.45) * (1 - smoothstep((t - (pin.t1 - 0.45)) / 0.45));
+    if (a <= 0.03) return;
+    const [sx, sy, sz] = projectToScreen(new THREE.Vector3(...pin.pos));
+    if (sz > 1 || sy < 180 || sy > 1500) return;
+
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.font = '800 22px system-ui, sans-serif';
+    const w1 = ctx.measureText(pin.title).width;
+    ctx.font = '700 16px system-ui, sans-serif';
+    const w2 = ctx.measureText(pin.sub).width;
+    const bw = Math.max(w1, w2) + 40;
+    const bx = clamp(sx - bw / 2, 48, W - bw - 48);
+    const by = clamp(sy - 74, 150, 1420);
+
+    ctx.fillStyle = 'rgba(14, 19, 28, 0.86)';
+    ctx.strokeStyle = pin.col;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, 64, 14); ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 22px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(pin.title, bx + 20, by + 29);
+
+    ctx.fillStyle = pin.col;
+    ctx.font = '700 16px system-ui, sans-serif';
+    ctx.fillText(pin.sub, bx + 20, by + 52);
+    ctx.restore();
+  });
+
+  // Bottom Safe-Zone Editorial Strip (y = 1665 .. 1825)
+  let teHead = 'గండికోట · ఇండియా గ్రాండ్ క్యాన్యన్!';
+  let enSub = 'GANDIKOTA GORGE  •  PENNAR RIVER  •  KADAPA, AP';
+  let acc = '#FACC15';
+  if (t >= 8.0 && t < 16.0) {
+    teHead = 'పెన్నా నది · ఎర్రమల కొండల లోయ!';
+    enSub = '300 FT RED QUARTZITE CLIFFS  •  CARVED OVER MILLENNIA';
+    acc = '#2DD4BF';
+  } else if (t >= 16.0 && t < 24.5) {
+    teHead = '1123 CE గండికోట కోట & దేవాలయం!';
+    enSub = 'MADHAVARAYA TEMPLE  •  JAMA MASJID  •  101 BASTIONS';
+    acc = '#F97316';
+  } else if (t >= 24.5 && t < 32.0) {
+    teHead = 'నిలువెత్తు ఎర్ర రాతి శిఖరాలు!';
+    enSub = 'ERRAMALA HILLS  •  GANDIKOTA QUARTZITE FORMATIONS';
+    acc = '#FB7185';
+  } else if (t >= 32.0) {
+    teHead = 'గండికోట · ఆంధ్రప్రదేశ్ అద్భుతం!';
+    enSub = 'SAVE THIS FOR YOUR NEXT TRIP  •  FOLLOW @DOTWHYFOLIO';
+    acc = '#FACC15';
+  }
+
+  ctx.save();
+  const bx = 54, by = H - 255, bw = W - 108, bh = 162;
+  ctx.fillStyle = 'rgba(14, 19, 28, 0.88)';
+  ctx.strokeStyle = acc;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 24); ctx.fill(); ctx.stroke();
+
+  ctx.fillStyle = acc;
+  ctx.beginPath(); ctx.roundRect(bx + 18, by + 22, 10, bh - 44, 5); ctx.fill();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 42px Ramabhadra, NotoSansTelugu, system-ui, sans-serif';
+  ctx.fillText(teHead, bx + 46, by + 72);
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '700 22px system-ui, sans-serif';
+  ctx.fillText(enSub, bx + 46, by + 114);
+
+  ctx.fillStyle = acc;
+  ctx.font = '800 18px system-ui, sans-serif';
+  ctx.fillText('GANDIKOTA 3D LEMO-OPUSCAR RECREATION  •  @DOTWHYFOLIO', bx + 46, by + 144);
+  ctx.restore();
+}
+
+window.render = (t) => { renderScene(clamp(t, 0, window.DUR)); };
+document.fonts.ready.then(() => {
+  window.render(0);
+  window.READY = true;
+});
+</script>
+</body>
+</html>

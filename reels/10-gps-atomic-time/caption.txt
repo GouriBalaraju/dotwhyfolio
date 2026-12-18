@@ -1,0 +1,11 @@
+Save this if you never knew how GPS without internet actually tracks your phone!
+
+No cell towers. No mobile data. Even in Airplane Mode, your phone listens to at least 4 satellites orbiting 20,200 km up. It's pure physics: each receiver measures how many nanoseconds radio waves take from onboard atomic clocks in GPS to reach Earth at light speed.
+
+Here's the wild twist. Moving at 14,000 km/h in weaker gravity, Einstein's relativity shifts satellite clocks by +38 microseconds daily! Left uncorrected, your map dot would drift 11 km every single day.
+
+That wraps up our 5-part series cleanly (Assam Time, IST +5:30, Nepal +5:45, Subsea Cables, and GPS Atomic Clocks).
+
+Follow @dotwhyfolio for more visual science explainers.
+
+#GPS #AtomicClocks #DotWhyFolio

@@ -1,0 +1,508 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>DotWhyFolio | Reel 6 — Banaganapalle Diamonds &amp; Uranium</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #DDE6EC;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  .stage { position: relative; width: 100%; height: 100%; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/",
+    "lemo/lib": "/core/lib.js"
+  }
+}
+</script>
+</head>
+<body>
+<div class="stage">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <canvas id="hud" width="1080" height="1920"></canvas>
+</div>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./assets/curio_ui.js"></script>
+<script src="./assets/cues.js"></script>
+<script type="module">
+import * as THREE from 'three';
+import { clamp, lerp, seg, ss, eo, track } from 'lemo/lib';
+import {
+  buildGeoMaterials,
+  buildGeologicalBlock,
+  buildWilliamKingRelic,
+  buildDiamondBeltMap3D,
+} from './assets/diamonds_3d.js';
+
+const UI = window.CurioUI;
+const {
+  W, H, PAL, FONT_TE, FONT_LAT,
+  drawRoundRect, drawShadowCard, drawSplitFlapHUD,
+  drawInfoCard, drawSubtitlePill, drawBrandBadge
+} = UI;
+
+// 155.89s Rayalaseema voiceover + 0.81s clean outro hold
+window.DUR = 156.7;
+
+window.EV = [
+  { t: 0.25,   type: 'flip' },   // Opening Hook
+  { t: 8.55,   type: 'whoosh' }, // Reveal AP & Cuddapah Basin 3D Map
+  { t: 20.00,  type: 'whoosh' }, // Swoop back to Banaganapalle Conglomerate block
+  { t: 27.60,  type: 'flip' },   // Kimberlite question
+  { t: 32.60,  type: 'thump' },  // 110-140 Cr yrs Kimberlite eruption!
+  { t: 44.80,  type: 'whoosh' }, // Ancient river & ocean paleoplacer flow
+  { t: 62.20,  type: 'ding' },   // Locked inside hard rock conglomerate
+  { t: 69.00,  type: 'whoosh' }, // 17th C. Tavernier & Golconda specimen
+  { t: 82.55,  type: 'flip' },   // 1872 William King GSI Map
+  { t: 93.05,  type: 'ding' },   // 'Banganapalle Formation' official name
+  { t: 100.15, type: 'thump' },  // "అసలు ట్విస్ట్ ఇక్కడే ఉందన్నా!"
+  { t: 107.55, type: 'ding' },   // AMD Uranium Reserves discovery
+  { t: 124.50, type: 'whoosh' }, // Full formation wrap-up orbit
+  { t: 136.70, type: 'thump' },  // Episode 3 Tease: Jwalapuram 74,000-yr Toba Ash!
+];
+
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const hud = hudCanvas.getContext('2d');
+
+const renderer = new THREE.WebGLRenderer({
+  canvas: glCanvas,
+  antialias: true,
+  preserveDrawingBuffer: true,
+  powerPreference: 'high-performance',
+});
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#DDE6EC');
+scene.fog = new THREE.Fog('#DDE6EC', 92, 260);
+
+// Atmospheric gradient dome
+const skyGeo = new THREE.SphereGeometry(340, 24, 16);
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  uniforms: {
+    topColor: { value: new THREE.Color('#BBD3E6') },
+    midColor: { value: new THREE.Color('#E2E9EE') },
+    botColor: { value: new THREE.Color('#ECE0CB') },
+  },
+  vertexShader: `varying vec3 vWorld; void main(){ vec4 p = modelMatrix * vec4(position,1.0); vWorld = p.xyz; gl_Position = projectionMatrix * viewMatrix * p; }`,
+  fragmentShader: `
+    varying vec3 vWorld; uniform vec3 topColor, midColor, botColor;
+    void main(){
+      float h = normalize(vWorld).y;
+      vec3 c = h > 0.08 ? mix(midColor, topColor, smoothstep(0.08, 0.55, h)) : mix(botColor, midColor, smoothstep(-0.15, 0.08, h));
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
+scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+const camera = new THREE.PerspectiveCamera(44, W / H, 0.25, 650);
+
+const hemiLight = new THREE.HemisphereLight('#F6F9FC', '#B09C7E', 1.02);
+scene.add(hemiLight);
+
+const sun = new THREE.DirectionalLight('#FFF5E2', 2.15);
+sun.position.set(-22, 36, 32);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 2;
+sun.shadow.camera.far = 140;
+sun.shadow.camera.left = -28;
+sun.shadow.camera.right = 28;
+sun.shadow.camera.top = 28;
+sun.shadow.camera.bottom = -22;
+sun.shadow.bias = -0.00045;
+scene.add(sun);
+
+const fillLight = new THREE.DirectionalLight('#C8DCF0', 0.68);
+fillLight.position.set(24, 14, -18);
+scene.add(fillLight);
+
+// ------------------------------------------------------------------
+// WORLD GROUPS: 1) 3D GEO CUTAWAY BLOCK, 2) 3D CUDDAPAH MAP, 3) 1872 GSI RELIC
+// ------------------------------------------------------------------
+const mats = buildGeoMaterials();
+const geoBuilt = buildGeologicalBlock(mats);
+const mapBuilt = buildDiamondBeltMap3D();
+const relicBuilt = buildWilliamKingRelic(mats);
+
+// Ground pedestal shadow disc under geological block
+const plinth = new THREE.Mesh(
+  new THREE.CylinderGeometry(18, 19.5, 0.8, 48),
+  new THREE.MeshStandardMaterial({ color: '#D3C5AE', roughness: 0.88 })
+);
+plinth.position.set(0, -4.6, 0);
+plinth.receiveShadow = true;
+geoBuilt.group.add(plinth);
+
+scene.add(geoBuilt.group);
+scene.add(mapBuilt.group);
+scene.add(relicBuilt.group);
+
+// Smooth Camera Keyframe Track [cx, cy, cz, lx, ly, lz, fov]
+// Designed cleanly for 1080x1920 portrait framing (content focused safely in y_screen 360..1240)
+const camSpline = track([
+  // 1) Hook (0..8.3s): Sunlit Mango Orchard on top -> Tilt down revealing full geological cutaway!
+  [0.0,   [  0.0,  16.5,  38.0,   0.0,  8.5,  0.0, 44]],
+  [4.2,   [ 10.5,  13.5,  46.0,   0.0,  5.0,  0.0, 44]],
+  [8.2,   [ 14.0,   9.5,  48.0,   0.0,  3.8,  0.0, 44]],
+
+  // 2) AP & Cuddapah Basin Map (8.8..20.0s): High orthographic sweep over Andhra Pradesh
+  [9.2,   [  0.0,  46.0,  28.0,  -3.5,  1.2, -1.2, 42]],
+  [14.5,  [ -4.5,  36.0,  22.0,  -2.5,  1.2, -0.8, 42]],
+  [19.5,  [ -1.0,  28.0,  18.0,   0.0,  1.2,  0.0, 42]],
+
+  // 3) Return to Banganapalle Conglomerate Block (20.5..27.4s)
+  [21.0,  [-16.0,   8.0,  42.0,   0.0,  2.8,  2.0, 44]],
+  [27.2,  [ -8.0,   6.0,  38.0,   0.0,  2.4,  4.0, 44]],
+
+  // 4) 110-140 Cr Kimberlite Volcanic Pipe Eruption (28.0..44.5s)
+  [30.5,  [  2.0,   1.8,  32.0,   0.0,  0.2,  7.2, 44]],
+  [38.5,  [  9.0,   2.8,  30.0,   0.0,  0.8,  7.2, 44]],
+  [44.2,  [ -6.0,   4.5,  32.5,   0.0,  2.2,  6.8, 44]],
+
+  // 5) Ancient Proterozoic Rivers + Placer Shoreline Conglomerate Trap (45.0..68.8s)
+  [48.0,  [-12.0,  11.0,  34.0,   0.0,  4.2,  3.5, 44]],
+  [56.5,  [  0.0,   7.5,  32.0,   0.0,  3.2,  6.0, 44]],
+  [64.5,  [ 11.5,   5.2,  33.0,   0.0,  2.8,  6.5, 44]],
+  [68.6,  [  6.0,   6.5,  36.0,   0.0,  3.4,  5.0, 44]],
+
+  // 6) Tavernier Specimen & 1872 William King GSI Field Ledger (69.5..99.8s)
+  [71.0,  [  8.0,  14.5,  34.0,   5.2, 12.8,  4.5, 42]],
+  [82.0,  [ 12.0,  16.5,  32.0,   6.8, 12.2,  4.5, 41]],
+  [88.5,  [  6.8,  17.5,  25.5,   6.8, 11.8,  4.5, 40]],
+  [99.5,  [  9.5,  15.5,  27.0,   6.2, 11.4,  4.5, 41]],
+
+  // 7) SHOCKING TWIST: Fractured Quartzite + Glowing AMD Uranium Veins (100.5..124.2s)
+  [101.8, [ -8.0,   8.0,  32.0,   0.0,  6.6,  6.8, 44]],
+  [110.5, [  2.5,   7.2,  29.5,   0.5,  6.6,  7.0, 44]],
+  [119.5, [ 14.5,   8.2,  28.5,   5.0,  6.6,  5.5, 44]],
+  [124.0, [  8.0,   8.8,  34.0,   0.0,  6.2,  5.0, 44]],
+
+  // 8) Local Pride Full Block Wrap + Jwalapuram 74,000-Yr Ash Tease (124.5..156.7s)
+  [128.5, [-14.0,  10.5,  46.0,   0.0,  4.5,  0.0, 44]],
+  [136.5, [  0.0,  12.0,  48.0,   0.0,  5.2,  0.0, 44]],
+  [144.0, [  9.5,  16.5,  40.0,   0.0, 10.5,  0.0, 44]],
+  [156.7, [ -5.5,  17.2,  42.0,   0.0, 10.2,  0.0, 44]],
+]);
+
+const tmpV = new THREE.Vector3();
+function projectPin(worldX, worldY, worldZ) {
+  tmpV.set(worldX, worldY, worldZ).project(camera);
+  if (tmpV.z > 1) return null;
+  return [(tmpV.x * 0.5 + 0.5) * W, (-tmpV.y * 0.5 + 0.5) * H];
+}
+
+function drawPinTag(ctx, x, y, title, sub, accent = PAL.crimson, alpha = 1) {
+  if (alpha <= 0.02 || x < 90 || x > W - 90 || y < 320 || y > 1250) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `700 22px ${FONT_TE}`;
+  const tw1 = ctx.measureText(title).width;
+  ctx.font = `600 16px ${FONT_LAT}`;
+  const tw2 = sub ? ctx.measureText(sub).width : 0;
+  const bw = Math.max(tw1, tw2) + 34;
+  const bh = sub ? 74 : 44;
+  const bx = clamp(x - bw * 0.5, 48, W - 48 - bw);
+  const by = clamp(y - bh - 26, 348, 1180);
+
+  // Stalk
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x, by + bh);
+  ctx.stroke();
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.arc(x, y, 7, 0, Math.PI * 2);
+  ctx.fill();
+
+  drawShadowCard(ctx, bx, by, bw, bh, 12, '#FFFDF7', 'rgba(20, 28, 36, 0.25)');
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 2.5;
+  drawRoundRect(ctx, bx, by, bw, bh, 12);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#182430';
+  ctx.font = `700 22px ${FONT_TE}`;
+  ctx.fillText(title, bx + bw * 0.5, by + 30);
+  if (sub) {
+    ctx.fillStyle = accent;
+    ctx.font = `700 15px ${FONT_LAT}`;
+    ctx.fillText(sub, bx + bw * 0.5, by + 58);
+  }
+  ctx.restore();
+}
+
+function spring(x) {
+  const u = clamp(x, 0, 1);
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  return 1 - Math.exp(-7.5 * u) * Math.cos(10.5 * u);
+}
+
+function drawGeoTimelineStrip(ctx, t) {
+  // Remocn-styled progressive geology KPI strip (28..136s) hovering cleanly at y = 1135..1240
+  const a = ss(seg(t, 28.0, 29.2)) * (1 - ss(seg(t, 136.0, 137.0)));
+  if (a <= 0.02) return;
+  const stages = [
+    { at: 28.0, lbl: 'KIMBERLITE', val: '1.4B YRS', col: '#D1492F' },
+    { at: 45.0, lbl: 'CONGLOMERATE', val: 'PEBBLE BED', col: '#1D7491' },
+    { at: 82.5, lbl: 'WILLIAM KING', val: '1872 GSI', col: '#B36B14' },
+    { at: 100.2, lbl: 'AMD URANIUM', val: '92U VEINS', col: '#3B8A12' },
+  ];
+  const bw = 228, gap = 16, y = 1142;
+  const startX = (W - (bw * 4 + gap * 3)) / 2;
+  ctx.save();
+  stages.forEach((st, i) => {
+    const u = ss(seg(t, st.at - 0.5, st.at + 0.8));
+    const pop = spring(seg(t, st.at - 0.4, st.at + 0.9));
+    const x = startX + i * (bw + gap);
+    ctx.save();
+    ctx.globalAlpha = a * (0.28 + 0.72 * u);
+    ctx.translate(x + bw / 2, y + 48);
+    ctx.scale(0.92 + 0.08 * pop, 0.92 + 0.08 * pop);
+    drawShadowCard(ctx, -bw / 2, -48, bw, 96, 16, 'rgba(18, 28, 42, 0.92)', 1);
+    drawRoundRect(ctx, -bw / 2, -48, bw, 96, 16);
+    ctx.strokeStyle = u > 0.5 ? st.col : 'rgba(148,163,184,0.35)';
+    ctx.lineWidth = u > 0.5 ? 2.5 : 1.5;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = `700 13px ${FONT_LAT}`;
+    ctx.fillText(st.lbl, 0, -14);
+    ctx.fillStyle = u > 0.5 ? '#FFFFFF' : '#94A3B8';
+    ctx.font = `900 24px ${FONT_LAT}`;
+    ctx.fillText(st.val, 0, 22);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+function render(t) {
+  // Visibility & transition crossfades between 3D Geological Block and 3D AP Map
+  const mapIn = ss(seg(t, 8.2, 9.6));
+  const mapOut = ss(seg(t, 19.3, 20.8));
+  const mapBlend = clamp(mapIn - mapOut, 0, 1);
+
+  mapBuilt.group.visible = mapBlend > 0.02;
+  geoBuilt.group.visible = mapBlend < 0.98;
+  mapBuilt.group.position.y = lerp(-12, 0, mapBlend);
+
+  // Subtle beacon pulse on AP Map
+  for (let i = 0; i < mapBuilt.beaconMarkers.length; i++) {
+    const bm = mapBuilt.beaconMarkers[i];
+    const pulse = 1 + 0.22 * Math.sin(t * 3.8 + i);
+    bm.ring.scale.setScalar(pulse);
+  }
+
+  // --- Geological Block Chapter Animations ---
+  // 1) Kimberlite Magma Conduit glow & erupting diamonds (strongest 27s..46s, soft idle otherwise)
+  const kimbFocus = ss(seg(t, 27.6, 30.5)) * (1 - ss(seg(t, 45.0, 48.0)));
+  mats.magmaCoreMat.emissiveIntensity = lerp(0.55, 1.95, kimbFocus) + 0.22 * Math.sin(t * 5.0);
+  mats.kimberliteMat.emissiveIntensity = lerp(0.18, 0.72, kimbFocus);
+
+  for (const d of geoBuilt.eruptDiamonds) {
+    const speed = lerp(0.08, 0.28, kimbFocus);
+    const prog = (d.userData.phase + t * speed) % 1.0;
+    const rad = d.userData.radial * (0.28 + prog * 0.72);
+    d.position.set(
+      Math.cos(d.userData.angle + t * 0.4) * rad,
+      lerp(-2.4, 2.9, prog),
+      Math.max(0.15, Math.sin(d.userData.angle + t * 0.4) * rad * 0.55) + 0.55
+    );
+    d.rotation.y = t * (1.2 + d.userData.rotSpeed);
+    d.rotation.x = t * 0.8;
+    const visScale = Math.sin(prog * Math.PI);
+    d.scale.setScalar(0.35 + 0.85 * visScale);
+  }
+
+  // 2) Ancient River Paleoplacer Wave Ribbon (44.5..68.8s)
+  const riverA = ss(seg(t, 44.5, 46.2)) * (1 - ss(seg(t, 66.5, 68.5)));
+  geoBuilt.riverGroup.visible = riverA > 0.02;
+  if (geoBuilt.riverGroup.visible) {
+    geoBuilt.riverGroup.position.y = Math.sin(t * 2.5) * 0.14;
+    for (const rd of geoBuilt.riverDiamonds) {
+      const span = 21.0;
+      const x = ((rd.userData.startX + t * 2.6 + 10.5) % span) - 10.5;
+      rd.position.set(x, rd.userData.y + Math.sin(t * 4 + x) * 0.12, rd.userData.z);
+      rd.rotation.y = t * 1.8 + x;
+    }
+  }
+
+  // 3) Locked Conglomerate Diamonds subtle sparkle shimmer
+  for (let i = 0; i < geoBuilt.lockedDiamonds.length; i++) {
+    const ld = geoBuilt.lockedDiamonds[i];
+    ld.rotation.y += 0.008;
+    const pulse = 1.0 + 0.15 * Math.sin(t * 3.5 + i * 0.7) * ss(seg(t, 52.0, 68.0));
+    ld.scale.setScalar(pulse);
+  }
+
+  // 4) 1872 William King GSI Field Ledger + Hero Diamond Specimen (68.8..100.2s)
+  const relicA = ss(seg(t, 68.8, 70.6)) * (1 - ss(seg(t, 98.8, 100.3)));
+  relicBuilt.group.visible = relicA > 0.02;
+  if (relicBuilt.group.visible) {
+    const sc = eo(ss(seg(t, 68.8, 70.6))) * (1 - 0.8 * ss(seg(t, 98.8, 100.3)));
+    relicBuilt.group.scale.setScalar(1.22 * sc);
+    relicBuilt.group.position.set(6.8, 11.4 + Math.sin(t * 1.9) * 0.28, 4.5);
+    relicBuilt.group.rotation.y = lerp(-0.42, -0.18, ss(seg(t, 82.0, 95.0)));
+    relicBuilt.group.rotation.x = 0.42;
+    relicBuilt.heroDiamond.rotation.y = t * 1.4;
+    relicBuilt.heroDiamond.position.y = 2.25 + Math.sin(t * 2.6) * 0.25;
+  }
+
+  // 5) AMD Epigenetic Uranium Mineralization Surge (100.0..124.5s + glow carry-forward)
+  const uFocus = ss(seg(t, 100.2, 102.2)) * (1 - ss(seg(t, 124.2, 127.0)));
+  const uCarry = ss(seg(t, 124.2, 136.5)) * 0.45;
+  const uPower = Math.max(uFocus, uCarry);
+  mats.uraniumMat.emissiveIntensity = lerp(0.08, 1.95, uPower) + 0.25 * uPower * Math.sin(t * 6.2);
+  mats.quartziteMat.emissive = new THREE.Color('#13240B');
+  mats.quartziteMat.emissiveIntensity = 0.25 * uPower;
+
+  // 6) Episode 3 Tease: Jwalapuram Toba Volcanic Ash Horizon (136.6..156.7s)
+  const ashA = ss(seg(t, 136.6, 138.8));
+  geoBuilt.ashGroup.visible = ashA > 0.02;
+  if (geoBuilt.ashGroup.visible) {
+    geoBuilt.ashGroup.position.y = lerp(2.5, 0.0, eo(ashA));
+    for (let i = 1; i < geoBuilt.ashGroup.children.length; i++) {
+      const p = geoBuilt.ashGroup.children[i];
+      p.position.y = p.userData.baseY + Math.sin(t * p.userData.speed + i) * 0.35;
+      p.rotation.y = t * 0.5;
+    }
+  }
+
+  // Dynamic fog distance so AP regional map stays razor sharp
+  scene.fog.near = lerp(92, 135, mapBlend);
+  scene.fog.far = lerp(260, 360, mapBlend);
+
+  const [cx, cy, cz, lx, ly, lz, fov] = camSpline(t);
+  camera.fov = fov;
+  camera.position.set(cx, cy, cz);
+  camera.lookAt(lx, ly, lz);
+  camera.updateProjectionMatrix();
+
+  renderer.render(scene, camera);
+
+  // ------------------------------------------------------------------
+  // 2D CURIOUI OVERLAY LAYER
+  // ------------------------------------------------------------------
+  hud.clearRect(0, 0, W, H);
+
+  const grad = hud.createLinearGradient(0, 0, 0, 260);
+  grad.addColorStop(0, 'rgba(18, 30, 44, 0.34)');
+  grad.addColorStop(1, 'rgba(18, 30, 44, 0.0)');
+  hud.fillStyle = grad;
+  hud.fillRect(0, 0, W, 260);
+
+  drawBrandBadge(hud, 'EP 2 · NANDYAL');
+
+  // Dynamic Split-Flap HUD synced to audio chapters (labelEn <= 23 chars to prevent tile overlap!)
+  if (t < 8.4) {
+    drawSplitFlapHUD(hud, 'వజ్రాలు · యురేనియం', 'BANAGANAPALLE SOIL', '1.4B', 'YRS', 'DIAMONDS HIDDEN UNDER MANGO ORCHARDS', 1);
+  } else if (t < 27.4) {
+    drawSplitFlapHUD(hud, 'బనగానపల్లె కంగ్లామరేట్', 'KURNOOL · CUDDAPAH', '15.3', '°N', 'GLOBAL GEOLOGY TYPE-SECTION NAME', 1);
+  } else if (t < 44.6) {
+    drawSplitFlapHUD(hud, 'కింబర్లైట్ గొట్టాలు', 'VOLCANIC KIMBERLITE', '140', 'Cr', '110–140 CRORE YEARS AGO ERUPTION', 1);
+  } else if (t < 68.8) {
+    drawSplitFlapHUD(hud, 'పురాతన నదులు & తీరం', 'PALEOPLACER BED', 'ROCK', 'BED', 'BANAGANAPALLE · RAMALLAKOTA · MUNIMADUGU', 1);
+  } else if (t < 82.4) {
+    drawSplitFlapHUD(hud, 'గోల్కొండ వజ్రాల వైభవం', 'RAYALASEEMA BELT', '17C', 'AD', 'RECORDED BY JEAN-BAPTISTE TAVERNIER', 1);
+  } else if (t < 100.0) {
+    drawSplitFlapHUD(hud, 'విలియం కింగ్ · 1872', 'G.S.I. SURVEY MAP', '1872', 'GSI', 'OFFICIAL "BANGANAPALLE FORMATION" MAP', 1);
+  } else if (t < 124.4) {
+    drawSplitFlapHUD(hud, 'యురేనియం నిల్వలు!', 'ATOMIC MINERALS DIV', 'AMD', '92U', 'EPIGENETIC URANIUM IN QUARTZITE FRACTURES', 1);
+  } else if (t < 136.6) {
+    drawSplitFlapHUD(hud, 'భూగోళ సైన్స్ అద్భుతం', 'STRATIGRAPHY SUMMARY', '1.4B', '→U', 'DIAMONDS + URANIUM IN ONE FORMATION', 1);
+  } else {
+    drawSplitFlapHUD(hud, 'జ్వాలాపురం · ఎపిసోడ్ 3', 'MOUNT TOBA TEASE', '74K', 'YRS', '74,000-YEAR ASH LAYER NEAR BANAGANAPALLE', 1);
+  }
+
+  // Projected 3D Map Pins during AP Diamond Belt Reveal (8.6..20.2s)
+  if (mapBlend > 0.35) {
+    const pinLabels = {
+      banaganapalle: { te: 'బనగానపల్లె', sub: 'CONGLOMERATE HUB', col: PAL.crimson },
+      ramallakota:   { te: 'రామళ్లకోట', sub: 'PALEOPLACER', col: '#1D7491' },
+      munimadugu:    { te: 'మునిమడుగు', sub: 'DIAMOND BELT', col: '#1D7491' },
+      wajrakarur:    { te: 'వజ్రకరూర్', sub: 'KIMBERLITE PIPE', col: '#C47714' },
+    };
+    for (const bm of mapBuilt.beaconMarkers) {
+      const p = projectPin(bm.x, bm.y, bm.z);
+      if (p) {
+        const meta = pinLabels[bm.name];
+        drawPinTag(hud, p[0], p[1], meta.te, meta.sub, meta.col, mapBlend);
+      }
+    }
+  }
+
+  // Projected Stratigraphic Callout Pins when focusing on 3D Geological Cutaway!
+  if (mapBlend < 0.25 && t > 2.5 && t < 136.0) {
+    if (t >= 30.0 && t <= 44.5) {
+      const p = projectPin(0, -0.5, 7.6);
+      if (p) drawPinTag(hud, p[0], p[1], 'కింబర్లైట్ గొట్టం', '110–140 Cr YRS', '#D1492F', ss(seg(t, 30.0, 32.0)));
+    }
+    if (t >= 48.0 && t <= 68.5) {
+      const p = projectPin(0, 2.8, 7.6);
+      if (p) drawPinTag(hud, p[0], p[1], 'బనగానపల్లె కంగ్లామరేట్', 'DIAMOND PEBBLE BED', '#1D7491', ss(seg(t, 48.0, 50.0)));
+    }
+    if (t >= 102.0 && t <= 123.5) {
+      const p = projectPin(0.8, 6.8, 7.5);
+      if (p) drawPinTag(hud, p[0], p[1], 'యురేనియం నరాలు (AMD)', '92U QUARTZITE VEINS', '#3B8A12', ss(seg(t, 102.0, 104.0)));
+    }
+  } else if (t >= 138.0) {
+    const p = projectPin(0, 10.9, 7.5);
+    if (p) drawPinTag(hud, p[0], p[1], 'జ్వాలాపురం అగ్నిపర్వత బూడిద', '74,000 YRS · TOBA ASH', '#4B5563', ss(seg(t, 138.0, 140.0)));
+  }
+
+  // Bottom CurioUI Info Cards (below Subtitle Pill at y = H - 255)
+  const cardY = H - 255;
+  if (t < 8.4) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'వజ్రాల రాతి పొర!', 'బనగానపల్లె మామిడి నేల కిందే కోట్ల ఏళ్ల రహస్యం', 'Diamonds & Uranium Beneath Banganapalle', PAL.crimson, 1);
+  } else if (t < 27.4) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'ప్రపంచ జియాలజీ పుస్తకాల్లో!', 'మన నంద్యాల–బనగానపల్లె పేరు మీదే రాతి పొర', 'Named "Banganapalle Conglomerate"', '#1D7491', 1);
+  } else if (t < 44.6) {
+    drawInfoCard(hud, 54, cardY, W - 108, '140 కోట్ల ఏళ్ల క్రితం!', 'భూమి లోపలి అగ్నిపర్వత కింబర్లైట్ గొట్టాల నుంచి వజ్రాలు', '1.1–1.4 Billion Yr Volcanic Kimberlite Eruption', PAL.crimson, 1);
+  } else if (t < 68.8) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'బనగానపల్లె · రామళ్లకోట', 'పురాతన నదులు, అలలు వజ్రాలను గట్టి రాయిలో బంధించాయి', 'Kurnool Group Paleoplacer Diamond Belt', '#1D7491', 1);
+  } else if (t < 82.4) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'టావెర్నియర్ & గోల్కొండ!', '17వ శతాబ్దంలోనే రాయలసీమ వజ్రాల ప్రస్తావన', 'Jean-Baptiste Tavernier · Golconda Diamond Era', '#B36B14', 1);
+  } else if (t < 100.0) {
+    drawInfoCard(hud, 54, cardY, W - 108, '1872 విలియం కింగ్ మ్యాప్!', 'బ్రిటిష్ జియోలాజికల్ సర్వే: "బనగానపల్లె ఫార్మేషన్"', 'Geological Survey of India · Memoir Vol. VIII', '#1F5C48', 1);
+  } else if (t < 124.4) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'వజ్రాలతో పాటు యురేనియం!', 'అటామిక్ మినరల్స్ డైరెక్టరేట్ (AMD) గుర్తించిన ఇంధన నిల్వలు', 'Epigenetic Uranium Mineralization in Quartzite', '#3B8A12', 1);
+  } else if (t < 136.6) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'మన నేల కింద ఇంత సైన్స్!', '140 కోట్ల ఏళ్ల వజ్రాల నుంచి ఆధునిక అణు ఇంధనం దాకా', 'Banaganapalle Heritage Series · Ep 2/5', PAL.crimson, 1);
+  } else {
+    drawInfoCard(hud, 54, cardY, W - 108, '74,000 ఏళ్ల బూడిద?', 'నెక్స్ట్ పార్ట్ కోసం "జ్వాలాపురం" అని కామెంట్ కొట్టండి!', 'Episode 3: Jwalapuram Toba Ash · @dotwhyfolio', '#4B5563', 1);
+  }
+
+  // Remocn Geological Timeline Strip
+  drawGeoTimelineStrip(hud, t);
+
+  // Time-synced Rayalaseema Telugu Subtitle Pill (centered safely at y = 1365)
+  drawSubtitlePill(hud, t, window.CUES);
+}
+
+window.render = render;
+render(0);
+window.READY = true;
+</script>
+</body>
+</html>

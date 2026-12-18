@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>Curio Telugu | Reel 1 — Assam Time (Accurate India Map)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #B5D1E8;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./assets/cues.js"></script>
+<script>
+(() => {
+  const W = 1080, H = 1920;
+  const canvas = document.getElementById('c');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  const PAL = {
+    ocean: '#B5D1E8',
+    coast: '#89B0D0',
+    landOther: '#F2EEE5',
+    landIndia: '#E6E0CE',
+    landAssam: '#DDD5BE',
+    border: '#999180',
+    ink: '#1C1B19',
+    muted: '#5A554C',
+    navy: '#1E2B3E',
+    crimson: '#D91E2A',
+    crimsonSoft: 'rgba(217,30,42,0.22)',
+    amber: '#D97706',
+    teal: '#0F766E',
+    green: '#16803C',
+    cardBg: '#FAF8F4',
+    pillBg: '#F3F0EA',
+    white: '#FFFFFF',
+  };
+
+  const FONT_TE = '"Kohinoor Telugu", "Telugu Sangam MN", sans-serif';
+  const FONT_LAT = '-apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const seg = (t, a, b) => clamp((t - a) / Math.max(1e-6, b - a), 0, 1);
+  const ss = x => x * x * (3 - 2 * x);
+  const eo = x => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+  const eio = x => x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+
+  window.DUR = 68.86;
+  window.EV = [];
+
+  // Smooth camera track matching assam_time_reel_telugu.mp4 (full-bleed 1080x1920)
+  const CAM_KEYS = [
+    { t: 0.0,  lon: 92.2, lat: 25.8, spanLon: 13.5 },  // Assam close-up (Guwahati)
+    { t: 3.2,  lon: 91.5, lat: 25.6, spanLon: 14.5 },
+    { t: 5.5,  lon: 82.0, lat: 22.0, spanLon: 34.5 },  // Pull out to full India
+    { t: 18.0, lon: 82.2, lat: 22.2, spanLon: 34.0 },
+    { t: 23.5, lon: 82.5, lat: 23.0, spanLon: 31.5 },  // Center near 82.5E Prayagraj
+    { t: 35.8, lon: 82.2, lat: 22.5, spanLon: 32.0 },
+    { t: 40.5, lon: 82.5, lat: 22.0, spanLon: 33.5 },  // Bombay & Calcutta
+    { t: 43.2, lon: 92.4, lat: 26.2, spanLon: 14.2 },  // Zoom into Assam tea gardens!
+    { t: 62.8, lon: 92.4, lat: 26.2, spanLon: 14.2 },
+    { t: 65.5, lon: 82.5, lat: 22.0, spanLon: 34.5 },  // Pull back to full India for final poll
+    { t: 68.9, lon: 82.5, lat: 22.0, spanLon: 34.5 }
+  ];
+
+  function evalCam(t) {
+    if (t <= CAM_KEYS[0].t) return { ...CAM_KEYS[0] };
+    for (let i = 0; i < CAM_KEYS.length - 1; i++) {
+      const a = CAM_KEYS[i], b = CAM_KEYS[i + 1];
+      if (t <= b.t) {
+        const u = eio((t - a.t) / Math.max(1e-6, b.t - a.t));
+        const span = Math.exp(lerp(Math.log(a.spanLon), Math.log(b.spanLon), u));
+        return { lon: lerp(a.lon, b.lon, u), lat: lerp(a.lat, b.lat, u), spanLon: span };
+      }
+    }
+    return { ...CAM_KEYS[CAM_KEYS.length - 1] };
+  }
+
+  function mercY(lat) {
+    const rad = clamp(lat, -80, 80) * Math.PI / 180;
+    return Math.log(Math.tan(Math.PI / 4 + rad / 2)) * 180 / Math.PI;
+  }
+
+  function makeProjector(cam) {
+    const pxPerDeg = W / cam.spanLon;
+    const cyMerc = mercY(cam.lat);
+    const cyScreen = H * 0.49;
+    const cxScreen = W * 0.50;
+    return (lon, lat) => [
+      cxScreen + (lon - cam.lon) * pxPerDeg,
+      cyScreen - (mercY(lat) - cyMerc) * pxPerDeg
+    ];
+  }
+
+  const PTS = {
+    gujarat:   { lon: 68.55, lat: 23.62, te: 'గుజరాత్', en: 'Guar Mota' },
+    arunachal: { lon: 97.02, lat: 28.12, te: 'అరుణాచల్', en: 'Dong' },
+    prayagraj: { lon: 82.50, lat: 25.44, te: 'ప్రయాగ్‌రాజ్', en: 'Prayagraj' },
+    bombay:    { lon: 72.88, lat: 19.08, te: 'బొంబాయి టైమ్', en: 'Bombay time' },
+    calcutta:  { lon: 88.36, lat: 22.57, te: 'కలకత్తా టైమ్', en: 'Calcutta time' },
+    guwahati:  { lon: 91.74, lat: 26.14, te: 'గువాహటి', en: 'Guwahati' },
+    bagan:     { lon: 93.45, lat: 26.68, te: 'బాగాన్', en: 'Bagan' },
+    jorhat:    { lon: 94.22, lat: 26.75, te: 'జోర్హాట్', en: 'Jorhat' },
+    dibrugarh: { lon: 94.91, lat: 27.47, te: 'దిబ్రూగఢ్', en: 'Dibrugarh' },
+  };
+
+  function drawRoundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+  }
+
+  function drawShadowCard(x, y, w, h, r, bg = PAL.cardBg, alpha = 1) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(20, 22, 24, 0.16)';
+    ctx.shadowBlur = 24;
+    ctx.shadowOffsetY = 8;
+    ctx.fillStyle = bg;
+    drawRoundRect(x, y, w, h, r);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawMap(t, cam, proj) {
+    ctx.fillStyle = PAL.ocean;
+    ctx.fillRect(0, 0, W, H);
+
+    // Countries (Natural Earth 1:50m)
+    const countries = window.WORLD_MAP || [];
+    for (const c of countries) {
+      const isIndia = c.id === 'IND';
+      ctx.save();
+      ctx.beginPath();
+      for (const ring of c.polys) {
+        for (let i = 0; i < ring.length; i++) {
+          const [px, py] = proj(ring[i][0], ring[i][1]);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      }
+      ctx.fillStyle = isIndia ? PAL.landIndia : PAL.landOther;
+      ctx.fill();
+      ctx.strokeStyle = isIndia ? '#8E8675' : PAL.coast;
+      ctx.lineWidth = isIndia ? 2.6 : 1.5;
+      if (isIndia) ctx.setLineDash([12, 8]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Indian state borders (Natural Earth 1:10m admin-1) — subtle dashed state lines, Assam tinted slightly
+    const states = window.INDIA_STATES || [];
+    for (const st of states) {
+      const isAssam = st.name === 'Assam';
+      ctx.save();
+      ctx.beginPath();
+      for (const ring of st.polys) {
+        for (let i = 0; i < ring.length; i++) {
+          const [px, py] = proj(ring[i][0], ring[i][1]);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      }
+      if (isAssam) {
+        ctx.fillStyle = (t < 4.5 || t >= 42.0) ? '#DFD7BF' : 'rgba(223, 215, 191, 0.45)';
+        ctx.fill();
+      }
+      ctx.strokeStyle = isAssam ? '#7B7364' : 'rgba(142, 134, 117, 0.42)';
+      ctx.lineWidth = isAssam ? 2.4 : 1.2;
+      ctx.setLineDash([10, 7]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Bay of Bengal subtle water label
+    const [bx, by] = proj(88.5, 16.5);
+    if (bx > 100 && bx < 980 && by > 300 && by < 1300) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(72, 108, 138, 0.62)';
+      ctx.font = `600 20px ${FONT_TE}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('బంగాళాఖాతం', bx, by);
+      ctx.restore();
+    }
+  }
+
+  function drawSplitFlapHUD(t) {
+    if (t < 18.2) return;
+    const fade = ss(seg(t, 18.2, 19.0));
+    const showBagan = t >= 42.5;
+    const showYears = t >= 47.8;
+    const h = showYears ? 240 : showBagan ? 182 : 118;
+    const x = 44, y = 148, w = 680;
+
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.shadowColor = 'rgba(15, 22, 34, 0.28)';
+    ctx.shadowBlur = 22;
+    ctx.shadowOffsetY = 8;
+    ctx.fillStyle = PAL.navy;
+    drawRoundRect(x, y, w, h, 16);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = '#6D7E95';
+    for (const [rx, ry] of [[x + 14, y + 14], [x + w - 14, y + 14], [x + 14, y + h - 14], [x + w - 14, y + h - 14]]) {
+      ctx.beginPath(); ctx.arc(rx, ry, 3.5, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function drawRow(rowY, lTe, lEn, tiles, suffix = 'UTC') {
+      ctx.fillStyle = '#F8FAFC';
+      ctx.font = `700 23px ${FONT_TE}`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText(lTe, x + 30, rowY + 6);
+      ctx.fillStyle = '#9FB0C7';
+      ctx.font = `600 17px ${FONT_LAT}`;
+      ctx.fillText(lEn, x + 30, rowY + 38);
+
+      let tx = x + 340;
+      for (const ch of tiles) {
+        if (ch === ':') {
+          ctx.fillStyle = '#F8FAFC';
+          ctx.font = `700 34px ${FONT_LAT}`;
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(':', tx + 8, rowY + 26);
+          tx += 18; continue;
+        }
+        ctx.fillStyle = '#F6F3EC';
+        drawRoundRect(tx, rowY, 40, 52, 6); ctx.fill();
+        ctx.fillStyle = 'rgba(20, 30, 45, 0.14)';
+        ctx.fillRect(tx, rowY + 25, 40, 2);
+        ctx.fillStyle = PAL.ink;
+        ctx.font = `800 32px ${FONT_LAT}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(ch, tx + 20, rowY + 28);
+        tx += 47;
+      }
+      ctx.fillStyle = '#E2E8F0';
+      ctx.font = `700 20px ${FONT_LAT}`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(suffix, tx + 6, rowY + 26);
+    }
+
+    drawRow(y + 28, 'ఐఎస్‌టి (అధికారిక)', 'Official clock', ['+', '5', ':', '3', '0']);
+    if (showBagan) {
+      drawRow(y + 94, 'చాయ్ బాగాన్ సమయం', 'Tea-garden clock', ['+', '6', ':', '3', '0']);
+    }
+    if (showYears) {
+      drawRow(y + 160, 'నడుస్తున్న ఏళ్లు', 'Years running', ['1', '5', '0', '+'], 'ఏళ్లు');
+    }
+    ctx.restore();
+  }
+
+  function drawInfoCard(x, y, w, title, subTe, subEn, accent = PAL.crimson, alpha = 1) {
+    if (alpha <= 0.01) return;
+    const h = subEn ? 174 : 142;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    drawShadowCard(x, y, w, h, 14, PAL.cardBg, alpha);
+    ctx.fillStyle = accent;
+    drawRoundRect(x, y, 11, h, [14, 0, 0, 14]); ctx.fill();
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `800 52px ${FONT_TE}`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(title, x + 32, y + 20);
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `600 28px ${FONT_TE}`;
+    ctx.fillText(subTe, x + 32, y + 88);
+    if (subEn) {
+      ctx.fillStyle = PAL.muted;
+      ctx.font = `600 20px ${FONT_LAT}`;
+      ctx.fillText(subEn, x + 32, y + 128);
+    }
+    ctx.restore();
+  }
+
+  function drawAnalogClock(cx, cy, r, hourFloat, labelTe, labelEn, ringColor, alpha) {
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(15, 22, 34, 0.18)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 4;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = ringColor; ctx.lineWidth = 5.5;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+    for (let k = 0; k < 12; k++) {
+      const ang = (k / 12) * Math.PI * 2 - Math.PI / 2;
+      ctx.strokeStyle = k % 3 === 0 ? ringColor : '#8A8478';
+      ctx.lineWidth = k % 3 === 0 ? 3 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * r * (k % 3 === 0 ? 0.75 : 0.84), cy + Math.sin(ang) * r * (k % 3 === 0 ? 0.75 : 0.84));
+      ctx.lineTo(cx + Math.cos(ang) * r * 0.92, cy + Math.sin(ang) * r * 0.92);
+      ctx.stroke();
+    }
+    const hAng = ((hourFloat % 12) / 12) * Math.PI * 2 - Math.PI / 2;
+    const mAng = ((hourFloat % 1)) * Math.PI * 2 - Math.PI / 2;
+    ctx.strokeStyle = PAL.ink; ctx.lineCap = 'round';
+    ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(hAng) * r * 0.50, cy + Math.sin(hAng) * r * 0.50); ctx.stroke();
+    ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(mAng) * r * 0.72, cy + Math.sin(mAng) * r * 0.72); ctx.stroke();
+    ctx.fillStyle = ringColor; ctx.beginPath(); ctx.arc(cx, cy, 4.5, 0, Math.PI * 2); ctx.fill();
+
+    if (labelTe) {
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillStyle = PAL.ink; ctx.font = `700 24px ${FONT_TE}`;
+      ctx.fillText(labelTe, cx, cy + r + 10);
+      if (labelEn) {
+        ctx.fillStyle = PAL.muted; ctx.font = `700 18px ${FONT_LAT}`;
+        ctx.fillText(labelEn, cx, cy + r + 42);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawSubtitlePill(t) {
+    const cues = window.CUES || [];
+    let active = null;
+    for (const q of cues) { if (t >= q.t0 && t <= q.t1) { active = q; break; } }
+    if (!active) return;
+    const fade = Math.min(ss(seg(t, active.t0, active.t0 + 0.14)), 1 - ss(seg(t, active.t1 - 0.14, active.t1)));
+    if (fade <= 0.02) return;
+
+    const maxW = 860;
+    ctx.save();
+    ctx.font = `700 34px ${FONT_TE}`;
+    const words = active.text.split(' ');
+    const lines = [];
+    let line = '';
+    for (const w of words) {
+      const test = line ? line + ' ' + w : w;
+      if (ctx.measureText(test).width > maxW - 76 && line) { lines.push(line); line = w; }
+      else { line = test; }
+    }
+    if (line) lines.push(line);
+
+    const lineH = 48;
+    const boxH = lines.length * lineH + 40;
+    const boxW = Math.min(maxW, Math.max(...lines.map(l => ctx.measureText(l).width)) + 88);
+    const bx = (W - boxW) / 2;
+    const by = 1365 - boxH / 2;
+
+    drawShadowCard(bx, by, boxW, boxH, 22, PAL.pillBg, fade);
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = PAL.ink;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], W / 2, by + 20 + (i + 0.5) * lineH);
+    }
+    ctx.restore();
+  }
+
+  window.render = function(t) {
+    const cam = evalCam(t);
+    const proj = makeProjector(cam);
+
+    drawMap(t, cam, proj);
+
+    // 1. Opening Guwahati marker (0.0 -> 4.0s)
+    if (t < 4.5) {
+      const a = 1 - ss(seg(t, 3.4, 4.4));
+      const [gx, gy] = proj(PTS.guwahati.lon, PTS.guwahati.lat);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.strokeStyle = PAL.crimsonSoft; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.arc(gx, gy, 34 + 6 * Math.sin(t * 5), 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = PAL.crimson;
+      ctx.beginPath(); ctx.arc(gx, gy, 13, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = PAL.ink; ctx.font = `800 30px ${FONT_TE}`; ctx.textAlign = 'left';
+      ctx.fillText(PTS.guwahati.te, gx + 24, gy - 2);
+      ctx.fillStyle = PAL.muted; ctx.font = `600 20px ${FONT_LAT}`;
+      ctx.fillText(PTS.guwahati.en, gx + 24, gy + 28);
+      ctx.restore();
+    }
+
+    // 2. East-West Span Line (~3,000 km) from Gujarat -> Arunachal (7.0 -> 24.0s & 65.0 -> 69.0s)
+    if ((t >= 7.0 && t <= 41.0) || t >= 64.5) {
+      const [gx, gy] = proj(PTS.gujarat.lon, PTS.gujarat.lat);
+      const [ax, ay] = proj(PTS.arunachal.lon, PTS.arunachal.lat);
+      const [px, py] = proj(PTS.prayagraj.lon, PTS.prayagraj.lat);
+      const lineP = t < 12.0 ? eo(seg(t, 7.3, 11.2)) : 1;
+      const midX = lerp(gx, px, clamp(lineP * 2, 0, 1));
+      const midY = lerp(gy, py, clamp(lineP * 2, 0, 1));
+      const endX = lineP > 0.5 ? lerp(px, ax, (lineP - 0.5) * 2) : midX;
+      const endY = lineP > 0.5 ? lerp(py, ay, (lineP - 0.5) * 2) : midY;
+
+      ctx.save();
+      ctx.strokeStyle = PAL.navy;
+      ctx.lineWidth = 6;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(gx, gy);
+      ctx.lineTo(midX, midY);
+      if (lineP > 0.5) ctx.lineTo(endX, endY);
+      ctx.stroke();
+
+      for (const [cx, cy, cObj, isEast] of [[gx, gy, PTS.gujarat, false], [ax, ay, PTS.arunachal, true]]) {
+        ctx.fillStyle = PAL.white; ctx.strokeStyle = PAL.navy; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(cx, cy, 7.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = PAL.ink; ctx.font = `700 22px ${FONT_TE}`;
+        ctx.textAlign = isEast ? 'right' : 'left';
+        ctx.fillText(cObj.te, isEast ? cx - 12 : cx + 10, cy - 26);
+        ctx.fillStyle = PAL.muted; ctx.font = `600 16px ${FONT_LAT}`;
+        ctx.fillText(cObj.en, isEast ? cx - 12 : cx + 10, cy - 6);
+      }
+
+      // Sunrise band sweep (11.8 -> 18.2s)
+      if (t >= 11.8 && t <= 18.2) {
+        const sunP = eo(seg(t, 12.0, 17.5));
+        const sweepX = lerp(ax + 80, gx - 80, sunP);
+        const grad = ctx.createLinearGradient(sweepX - 180, 0, sweepX + 180, 0);
+        grad.addColorStop(0, 'rgba(245, 158, 11, 0)');
+        grad.addColorStop(0.5, 'rgba(245, 158, 11, 0.34)');
+        grad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(sweepX - 180, 320, 360, 960);
+
+        // Sun icon top-right
+        ctx.fillStyle = '#F59E0B';
+        ctx.beginPath(); ctx.arc(870, 520, 34, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 3. 82.5°E Prayagraj Meridian (23.5 -> 42.5s & 65.0 -> 69.0s)
+    if ((t >= 23.5 && t <= 42.5) || t >= 64.5) {
+      const mAlpha = t >= 64.5 ? ss(seg(t, 64.8, 66.0)) : ss(seg(t, 23.8, 25.2)) * (1 - ss(seg(t, 41.2, 42.5)));
+      const [mx, my] = proj(PTS.prayagraj.lon, PTS.prayagraj.lat);
+      ctx.save();
+      ctx.globalAlpha = mAlpha;
+      ctx.strokeStyle = PAL.navy; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(mx, 0); ctx.lineTo(mx, H); ctx.stroke();
+      ctx.fillStyle = PAL.white; ctx.strokeStyle = PAL.navy; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(mx, my, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = PAL.ink; ctx.font = `700 22px ${FONT_TE}`; ctx.textAlign = 'left';
+      ctx.fillText(PTS.prayagraj.te, mx + 14, my + 24);
+      ctx.fillStyle = PAL.muted; ctx.font = `600 16px ${FONT_LAT}`;
+      ctx.fillText(PTS.prayagraj.en, mx + 14, my + 48);
+      ctx.restore();
+    }
+
+    // 4. Bombay & Calcutta convergence lines (36.0 -> 42.5s & 65.0 -> 69.0s)
+    if ((t >= 36.0 && t <= 42.5) || t >= 64.8) {
+      const cAlpha = t >= 64.8 ? ss(seg(t, 65.0, 66.2)) : ss(seg(t, 36.2, 37.2)) * (1 - ss(seg(t, 41.2, 42.5)));
+      const [px, py] = proj(PTS.prayagraj.lon, PTS.prayagraj.lat);
+      const [bx, by] = proj(PTS.bombay.lon, PTS.bombay.lat);
+      const [cx, cy] = proj(PTS.calcutta.lon, PTS.calcutta.lat);
+      const prog = t >= 64.8 ? 1 : eo(seg(t, 36.5, 39.2));
+      ctx.save();
+      ctx.globalAlpha = cAlpha;
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = '#EA8C28';
+      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(lerp(bx, px, prog), lerp(by, py, prog)); ctx.stroke();
+      ctx.strokeStyle = '#0D9488';
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(lerp(cx, px, prog), lerp(cy, py, prog)); ctx.stroke();
+
+      for (const [x0, y0, pt, col] of [[bx, by, PTS.bombay, '#EA8C28'], [cx, cy, PTS.calcutta, '#0D9488']]) {
+        ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x0, y0, 8, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = PAL.ink; ctx.font = `700 20px ${FONT_TE}`; ctx.textAlign = 'center';
+        ctx.fillText(pt.te, x0, y0 + 26);
+        ctx.fillStyle = PAL.muted; ctx.font = `600 16px ${FONT_LAT}`;
+        ctx.fillText(pt.en, x0, y0 + 50);
+      }
+      ctx.restore();
+    }
+
+    // 5. Assam Tea-Garden Belt + Analog Clocks (42.5 -> 68.9s)
+    if (t >= 42.2) {
+      const aAlpha = ss(seg(t, 42.6, 43.5)) * (t >= 64.2 ? 1 - ss(seg(t, 64.5, 65.8)) : 1);
+      const [gx, gy] = proj(PTS.guwahati.lon, PTS.guwahati.lat);
+      const [bgx, bgy] = proj(PTS.bagan.lon, PTS.bagan.lat);
+      const [jx, jy] = proj(PTS.jorhat.lon, PTS.jorhat.lat);
+      const [dx, dy] = proj(PTS.dibrugarh.lon, PTS.dibrugarh.lat);
+
+      // Green tea-garden line Guwahati -> Bagan -> Jorhat -> Dibrugarh
+      const lineAlpha = ss(seg(t, 42.6, 43.5));
+      ctx.save();
+      ctx.globalAlpha = lineAlpha;
+      ctx.strokeStyle = PAL.green; ctx.lineWidth = 7; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(gx, gy); ctx.lineTo(bgx, bgy); ctx.lineTo(jx, jy); ctx.lineTo(dx, dy);
+      ctx.stroke();
+
+      for (const [px0, py0, pt, ox, oy, align] of [
+        [gx, gy, PTS.guwahati, 0, 28, 'center'],
+        [jx, jy, PTS.jorhat, -12, 34, 'center'],
+        [dx, dy, PTS.dibrugarh, 18, 8, 'left']
+      ]) {
+        ctx.fillStyle = PAL.white; ctx.strokeStyle = PAL.green; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(px0, py0, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        if (aAlpha > 0.05) {
+          ctx.fillStyle = PAL.ink; ctx.font = `700 22px ${FONT_TE}`; ctx.textAlign = align;
+          ctx.fillText(pt.te, px0 + ox, py0 + oy);
+          ctx.fillStyle = PAL.muted; ctx.font = `600 16px ${FONT_LAT}`;
+          ctx.fillText(pt.en, px0 + ox, py0 + oy + 24);
+        }
+      }
+      ctx.restore();
+
+      // Guwahati (IST 10:15) vs Bagan (+1h = 11:15) Analog Clocks
+      if (aAlpha > 0.02 && t >= 43.5) {
+        const clkA = aAlpha * ss(seg(t, 43.6, 44.4));
+        drawAnalogClock(gx - 50, gy - 150, 54, 10.25, 'ఐఎస్‌టి', 'IST', PAL.navy, clkA);
+        drawAnalogClock(bgx + 10, bgy - 160, 54, 11.25, 'బాగాన్', 'Bagan (+1h)', PAL.green, clkA);
+      }
+
+      // 2014 Red Stamp "NOT OFFICIAL YET" (56.0 -> 64.5s)
+      if (t >= 56.0 && t <= 64.8) {
+        const stA = ss(seg(t, 56.2, 56.8)) * (1 - ss(seg(t, 64.0, 64.8)));
+        ctx.save();
+        ctx.globalAlpha = stA;
+        ctx.translate(W * 0.50, 1110);
+        ctx.rotate(-0.07);
+        ctx.fillStyle = 'rgba(255, 250, 248, 0.92)';
+        drawRoundRect(-270, -48, 540, 96, 10); ctx.fill();
+        ctx.strokeStyle = PAL.crimson; ctx.lineWidth = 5; ctx.stroke();
+        ctx.fillStyle = PAL.crimson;
+        ctx.font = `800 34px ${FONT_TE}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('ఇంకా అధికారికం కాదు', 0, -14);
+        ctx.font = `800 20px ${FONT_LAT}`;
+        ctx.fillText('NOT OFFICIAL YET', 0, 22);
+        ctx.restore();
+      }
+    }
+
+    // 6. Top Split-Flap HUD
+    drawSplitFlapHUD(t);
+
+    // 7. Floating Info Cards per beat (matching orig_sheet.jpg)
+    if (t < 3.6) {
+      drawInfoCard(48, 350, 520, '2 టైమ్స్?', 'అస్సాంలో', 'Two clocks, one state', PAL.crimson, ss(seg(t, 0.1, 0.6)));
+    } else if (t >= 7.0 && t < 11.8) {
+      drawInfoCard(48, 350, 520, '~3,000 కి.మీ.', 'తూర్పు నుంచి పడమరకు', 'East to West span', PAL.navy, ss(seg(t, 7.2, 7.8)));
+    } else if (t >= 11.8 && t < 18.2) {
+      drawInfoCard(48, 350, 540, '1½–2 గంటలు', 'సూర్యోదయంలో తేడా', 'Sunrise gap, east vs west', PAL.amber, ss(seg(t, 12.0, 12.6)));
+    } else if (t >= 18.4 && t < 23.8) {
+      drawInfoCard(48, 320, 540, 'UTC+5:30', 'దేశమంతా ఒకే గడియారం', 'One clock, whole country', PAL.navy, ss(seg(t, 18.8, 19.4)));
+    } else if (t >= 24.0 && t < 30.6) {
+      drawInfoCard(48, 320, 520, '82.5°E', 'ప్రయాగ్‌రాజ్ దగ్గర రేఖ', 'IST meridian · Prayagraj', PAL.navy, ss(seg(t, 24.2, 24.8)));
+    } else if (t >= 30.8 && t < 36.0) {
+      drawInfoCard(48, 320, 540, '1906', 'జనవరి 1 · ఐఎస్‌టి స్వీకరణ', 'IST adopted, 1 January', PAL.navy, ss(seg(t, 31.0, 31.6)));
+    } else if (t >= 36.2 && t < 40.4) {
+      drawInfoCard(48, 320, 560, '3 టైమ్స్ → 1', 'బొంబాయి, కలకత్తా టైమ్లు', 'Older local times merged', PAL.amber, ss(seg(t, 36.4, 37.0)));
+    } else if (t >= 42.6 && t < 47.6) {
+      drawInfoCard(48, 380, 540, '+1 గంట', 'చాయ్ బాగాన్ టైమ్', 'Tea-garden time', PAL.green, ss(seg(t, 42.8, 43.4)));
+    } else if (t >= 47.8 && t < 52.4) {
+      drawInfoCard(48, 420, 560, '150+ ఏళ్లు', 'ఇప్పటికీ తోటల్లో నడుస్తోంది', 'Over 150 years', PAL.green, ss(seg(t, 48.0, 48.6)));
+    } else if (t >= 52.6 && t < 60.4) {
+      drawInfoCard(48, 420, 560, '2014', 'తరుణ్ గోగోయ్ ప్రకటన', 'Statewide switch announced', PAL.crimson, ss(seg(t, 52.8, 53.4)));
+    } else if (t >= 60.5 && t < 64.4) {
+      drawInfoCard(48, 420, 560, 'ఒకే టైమ్', 'అధికారిక టైమ్: ఐఎస్‌టి మాత్రమే', 'Official time: IST only', PAL.navy, ss(seg(t, 60.7, 61.3)));
+    } else if (t >= 64.5) {
+      const fA = ss(seg(t, 64.6, 65.2));
+      drawInfoCard(48, 420, 680, '1 vs 2 టైమ్స్?', 'మన దేశానికి రెండు టైమ్లు కావాలా?', 'Should India have two time zones? Comment!', PAL.crimson, fA);
+    }
+
+    drawSubtitlePill(t);
+  };
+
+  window.READY = true;
+})();
+</script>
+</body>
+</html>

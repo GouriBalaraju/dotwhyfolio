@@ -1,0 +1,11 @@
+Stop thinking +5:30 was weird: Nepal runs 15 minutes ahead at +5:45.
+Until 1986, Nepal used India's exact UTC plus 5:30 clock.
+On January 1, 1986, Nepal pushed its clocks ahead by 15 minutes.
+Remember from Part 2, every 1 degree of Earth rotation takes 4 minutes.
+So 3.75 degrees east equals exactly 15 minutes.
+Nepal picked 86.25 degrees East passing right through Mount Gaurishankar.
+Divide 86.25 by 15, and you get 5.75 hours, or UTC plus 5:45.
+Only 3 places on Earth use a 45-minute offset: Nepal, Chatham Islands, and Eucla.
+Even wilder, step from Nepal at plus 5:45 into China at plus 8:00.
+Your watch jumps 2 hours and 15 minutes in one single step.
+Next, where does the internet under our oceans come from? Comment PART4!

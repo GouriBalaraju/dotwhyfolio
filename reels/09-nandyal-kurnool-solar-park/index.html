@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>DotWhyFolio | Episode 5 Finale — Kurnool–Nandyal 1,000 MW Solar Park</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #F2EEE5;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  .stage { position: relative; width: 100%; height: 100%; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/",
+    "lemo/lib": "/core/lib.js"
+  }
+}
+</script>
+</head>
+<body>
+<div class="stage">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <canvas id="hud" width="1080" height="1920"></canvas>
+</div>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./assets/curio_ui.js"></script>
+<script src="./assets/cues.js"></script>
+<script type="module">
+import { clamp, lerp, seg, ss } from 'lemo/lib';
+import { initSolarWorld } from './assets/solar_3d.js';
+
+const UI = window.CurioUI;
+const {
+  W, H, PAL, FONT_TE, FONT_LAT,
+  evalCam, makeProjector, drawMap,
+  drawRoundRect, drawShadowCard, drawSplitFlapHUD,
+  drawInfoCard, drawSubtitlePill, drawBrandBadge
+} = UI;
+
+// 127.27s audio + ~1.73s outro hold
+window.DUR = 129.0;
+
+window.EV = [
+  { t: 0.25,   type: 'flip' },   // 5,932 Acres / 1,000 MW Hook
+  { t: 9.80,   type: 'whoosh' }, // 2D Atlas -> 3D Solar Park Reveal
+  { t: 16.20,  type: 'ding' },   // 2017 World #1 Record Card
+  { t: 37.30,  type: 'whoosh' }, // 300+ Sunny Days Panorama
+  { t: 43.50,  type: 'thump' },  // Macro Photovoltaic Effect (Photons -> DC)
+  { t: 55.10,  type: 'whoosh' }, // 2D Schematic + 3D Central Inverters (DC -> AC)
+  { t: 65.90,  type: 'flip' },   // APSPCL 4-Block Plug-and-Play (4 x 220 kV Pooling)
+  { t: 84.10,  type: 'thump' },  // 400 kV National Grid Towers
+  { t: 97.60,  type: 'flip' },   // 5-Episode Grand Finale Series Arc
+  { t: 116.90, type: 'ding' },   // Comment NEXT CTA Flyover
+];
+
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const hud = hudCanvas.getContext('2d');
+
+const world = initSolarWorld(glCanvas);
+
+// 2D Atlas Camera Keyframes using CurioUI spanLon schema (Gani–Sakunala: 78.2837 E, 15.6815 N)
+const CAM_KEYS = [
+  { t: 0.0,  lat: 18.5,    lon: 79.0,    spanLon: 34.0 },
+  { t: 3.8,  lat: 16.0,    lon: 78.4,    spanLon: 11.5 },
+  { t: 8.2,  lat: 15.6815, lon: 78.2837, spanLon: 4.8  },
+  { t: 11.5, lat: 15.6815, lon: 78.2837, spanLon: 3.6  },
+];
+
+function drawPill(ctx, cx, y, text, bg, fg = '#FFFDF7', font = `700 22px ${FONT_LAT}`, padX = 28, h = 44) {
+  ctx.save();
+  ctx.font = font;
+  const tw = ctx.measureText(text).width;
+  const w = tw + padX * 2;
+  drawRoundRect(ctx, cx - w / 2, y, w, h, h / 2);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.fillStyle = fg;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, cx, y + h / 2 + 1);
+  ctx.restore();
+}
+
+function drawBorderedCard(ctx, x, y, w, h, r, bg = PAL.cardBg, borderColor = null, alpha = 1) {
+  drawShadowCard(ctx, x, y, w, h, r, bg, alpha);
+  if (borderColor) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    drawRoundRect(ctx, x, y, w, h, r);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = borderColor;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawPinTag(ctx, px, py, te, en, accent = PAL.crimson, alpha = 1) {
+  if (alpha <= 0.02) return;
+  if (px < 40 || px > W - 40 || py < 340 || py > 1200) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  ctx.font = `800 24px ${FONT_TE}`;
+  const wTe = ctx.measureText(te).width;
+  ctx.font = `700 18px ${FONT_LAT}`;
+  const wEn = ctx.measureText(en).width;
+  const bw = Math.max(wTe, wEn) + 48;
+  const bh = 78;
+
+  ctx.beginPath();
+  ctx.arc(px, py, 7, 0, Math.PI * 2);
+  ctx.fillStyle = accent;
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#FFFDF7';
+  ctx.stroke();
+
+  const bx = clamp(px - bw / 2, 42, W - bw - 42);
+  const by = py > 480 ? py - bh - 20 : py + 20;
+
+  ctx.beginPath();
+  ctx.moveTo(px, py);
+  ctx.lineTo(clamp(px, bx + 20, bx + bw - 20), by + (py > 480 ? bh : 0));
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  drawBorderedCard(ctx, bx, by, bw, bh, 14, 'rgba(255,252,245,0.96)', accent, alpha);
+
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `800 24px ${FONT_TE}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(te, bx + bw / 2, by + 30);
+
+  ctx.fillStyle = accent;
+  ctx.font = `700 17px ${FONT_LAT}`;
+  ctx.fillText(en, bx + bw / 2, by + 62);
+  ctx.restore();
+}
+
+function spring(x) {
+  const u = clamp(x, 0, 1);
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  return 1 - Math.exp(-7.5 * u) * Math.cos(10.5 * u);
+}
+
+function drawSolarPipelineStrip(ctx, t) {
+  // Remocn real-time power evacuation flow strip (active 37.5..54.5s and 66.2..97.0s, zero overlap with 2D blueprint!)
+  const a1 = ss(seg(t, 37.5, 38.7)) * (1 - ss(seg(t, 54.0, 54.8)));
+  const a2 = ss(seg(t, 66.2, 67.4)) * (1 - ss(seg(t, 96.6, 97.4)));
+  const vis = Math.max(a1, a2);
+  if (vis <= 0.02) return;
+
+  const s = spring(a2 > a1 ? seg(t, 66.2, 67.8) : seg(t, 37.5, 39.2));
+  const items = [
+    { lbl: 'STEP 1 · PV PANELS', val: 'RAW DC', col: '#0284C7', active: true },
+    { lbl: 'STEP 2 · APSPCL POOL', val: '220 kV AC', col: '#0D9488', active: t >= 66.0 },
+    { lbl: 'STEP 3 · NATL GRID', val: '400 kV EXPORT', col: '#DC2626', active: t >= 84.0 },
+  ];
+  const bw = 312, gap = 22, y = 1138;
+  const startX = (W - (bw * 3 + gap * 2)) / 2;
+  ctx.save();
+  items.forEach((it, i) => {
+    const x = startX + i * (bw + gap);
+    ctx.save();
+    ctx.globalAlpha = vis * clamp(s, 0.05, 1) * (it.active ? 1.0 : 0.35);
+    drawShadowCard(ctx, x, y, bw, 98, 18, 'rgba(18, 28, 42, 0.92)', 1);
+    drawRoundRect(ctx, x, y, bw, 98, 18);
+    ctx.strokeStyle = it.active ? it.col : 'rgba(148,163,184,0.3)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = `700 14px ${FONT_LAT}`;
+    ctx.fillText(it.lbl, x + bw / 2, y + 34);
+    ctx.fillStyle = it.active ? '#FFFFFF' : '#94A3B8';
+    ctx.font = `900 28px ${FONT_LAT}`;
+    ctx.fillText(it.val, x + bw / 2, y + 74);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------
+// 2D REELS 1–3 FEATURE CARDS & SCHEMATICS (Strictly y >= 346)
+// ------------------------------------------------------------------
+function drawWorldRecordAndScaleOverlay(ctx, t, alpha) {
+  if (alpha <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  ctx.fillStyle = 'rgba(242, 238, 229, 0.90)';
+  ctx.fillRect(0, 346, W, 940);
+
+  // Top Card: 2017 World Milestone + Land Scale
+  const cx = 64, cy = 368, cw = W - 128, ch = 350;
+  drawBorderedCard(ctx, cx, cy, cw, ch, 22, '#FFFDF7', '#1D4ED8', alpha);
+  drawPill(ctx, W / 2, cy + 24, '2017 GLOBAL MILESTONE · KURNOOL–NANDYAL BELT', '#1E3A8A', '#FFFDF7', `700 18px ${FONT_LAT}`, 22, 34);
+
+  const stats = [
+    { val: '1,000 MW', lbl: 'WORLD #1 SITE (2017)', bg: '#DBEAFE', bd: '#1D4ED8', fg: '#1E3A8A' },
+    { val: '5,932 AC', lbl: '24 SQ KM SEMI-ARID', bg: '#FEF3C7', bd: '#D97706', fg: '#92400E' },
+    { val: '40 LAKH+', lbl: '315W–320W PANELS', bg: '#DCFCE7', bd: '#15803D', fg: '#166534' }
+  ];
+  const bw = 270, bh = 156, gap = 26;
+  const sx = W / 2 - (3 * bw + 2 * gap) / 2;
+  stats.forEach((s, i) => {
+    const bx = sx + i * (bw + gap);
+    const by = cy + 88;
+    const rev = ss(seg(t, 16.5 + i * 2.5, 18.2 + i * 2.5));
+    ctx.save();
+    ctx.globalAlpha = alpha * Math.max(0.28, rev);
+    drawRoundRect(ctx, bx, by, bw, bh, 16);
+    ctx.fillStyle = s.bg;
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = s.bd;
+    ctx.stroke();
+
+    ctx.fillStyle = s.fg;
+    ctx.font = `800 32px ${FONT_LAT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(s.val, bx + bw / 2, by + 76);
+
+    ctx.font = `700 15px ${FONT_LAT}`;
+    ctx.fillText(s.lbl, bx + bw / 2, by + 118);
+    ctx.restore();
+  });
+
+  ctx.fillStyle = PAL.muted;
+  ctx.font = `700 22px ${FONT_TE}`;
+  ctx.textAlign = 'center';
+  ctx.fillText('గని (గడివేముల · నంద్యాల)  &  శకునాల (ఓర్వకల్లు · కర్నూలు) మధ్య విస్తీర్ణం', W / 2, cy + 306);
+
+  // Bottom Card: Cables + Capacity Breakdown (APSPCL 4 Developers)
+  const devA = ss(seg(t, 26.5, 29.0));
+  if (devA > 0.02) {
+    ctx.save();
+    ctx.globalAlpha = alpha * devA;
+    const cy2 = 750, ch2 = 415;
+    drawBorderedCard(ctx, 64, cy2, W - 128, ch2, 22, '#FFFDF7', '#0284C7', alpha * devA);
+    drawPill(ctx, W / 2, cy2 + 24, '2,000 KM UNDERGROUND CABLES · 4 BLOCKS', '#0369A1', '#FFFDF7', `700 18px ${FONT_LAT}`, 22, 34);
+
+    const devs = [
+      { name: 'GREENKO', mw: '500 MW', frac: 0.50, c: '#16A34A' },
+      { name: 'SB ENERGY (SOFTBANK)', mw: '350 MW', frac: 0.35, c: '#0284C7' },
+      { name: 'AZURE POWER', mw: '100 MW', frac: 0.14, c: '#D97706' },
+      { name: 'PRAYATNA (ADANI)', mw: '50 MW', frac: 0.08, c: '#DC2626' }
+    ];
+    devs.forEach((d, idx) => {
+      const ry = cy2 + 96 + idx * 72;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = PAL.ink;
+      ctx.font = `800 19px ${FONT_LAT}`;
+      ctx.fillText(d.name, 102, ry);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = d.c;
+      ctx.fillText(d.mw, W - 102, ry);
+
+      drawRoundRect(ctx, 102, ry + 12, W - 204, 24, 8);
+      ctx.fillStyle = '#E2E8F0';
+      ctx.fill();
+      drawRoundRect(ctx, 102, ry + 12, (W - 204) * d.frac * ss(seg(t, 27.5, 33.5)), 24, 8);
+      ctx.fillStyle = d.c;
+      ctx.fill();
+    });
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function draw2DElectricalBlueprintCard(ctx, t) {
+  const a = ss(seg(t, 55.2, 56.6)) * (1 - ss(seg(t, 65.0, 65.8)));
+  if (a <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+
+  const bx = 54, by = 352, bw = W - 108, bh = 246;
+  drawBorderedCard(ctx, bx, by, bw, bh, 20, 'rgba(255,253,247,0.96)', '#0284C7', a);
+  drawPill(ctx, W / 2, by + 14, 'ELECTRICAL CONVERSION PIPELINE · DC TO AC', '#0369A1', '#FFFDF7', `700 17px ${FONT_LAT}`, 20, 30);
+
+  const steps = [
+    { label: 'PV PANELS', val: '1,500V DC', c: '#2563EB' },
+    { label: 'INVERTER', val: '33 kV AC', c: '#D97706' },
+    { label: 'POOLING', val: '220 kV AC', c: '#0D9488' },
+    { label: 'GRID YARD', val: '400 kV AC', c: '#DC2626' }
+  ];
+  const sw = 205, gap = 22;
+  const sx = W / 2 - (4 * sw + 3 * gap) / 2;
+  steps.forEach((st, i) => {
+    const cx = sx + i * (sw + gap);
+    const cy = by + 64;
+    drawRoundRect(ctx, cx, cy, sw, 154, 14);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = st.c;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = PAL.muted;
+    ctx.font = `800 17px ${FONT_LAT}`;
+    ctx.fillText(st.label, cx + sw / 2, cy + 54);
+
+    ctx.fillStyle = st.c;
+    ctx.font = `800 28px ${FONT_LAT}`;
+    ctx.fillText(st.val, cx + sw / 2, cy + 108);
+
+    if (i < 3) {
+      ctx.fillStyle = PAL.ink;
+      ctx.font = `800 24px ${FONT_LAT}`;
+      ctx.fillText('→', cx + sw + gap / 2, cy + 82);
+    }
+  });
+  ctx.restore();
+}
+
+function drawFiveEpisodeFinaleStrip(ctx, t) {
+  const a = ss(seg(t, 97.5, 98.8)) * (1 - ss(seg(t, 116.4, 117.2)));
+  if (a <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+
+  ctx.fillStyle = 'rgba(242, 238, 229, 0.94)';
+  ctx.fillRect(0, 346, W, 940);
+
+  drawBorderedCard(ctx, 54, 362, W - 108, 875, 24, '#FFFDF7', PAL.ink, a);
+  drawPill(ctx, W / 2, 386, 'NANDYAL–KURNOOL BELT · ALL 5 EPISODES COMPLETE', PAL.ink, '#FFFDF7', `700 18px ${FONT_LAT}`, 24, 34);
+
+  const eps = [
+    { ep: 'EP 1', loc: 'BANAGANAPALLE', te: '1908 అరుంధతి కోట', en: '400-Yr Palace & Fort', c: '#9E2A2B' },
+    { ep: 'EP 2', loc: 'BANAGANAPALLE · VAJRAGIRI', te: '140 కోట్ల ఏళ్ల వజ్రాలు', en: 'Kimberlite Pipe Diamonds', c: '#B45309' },
+    { ep: 'EP 3', loc: 'JWALAPURAM VALLEY', te: '74,000 ఏళ్ల అగ్నిపర్వత బూడిద', en: 'Toba Tephra Ash Layer', c: '#374151' },
+    { ep: 'EP 4', loc: 'KOLIMIGUNDLA · BELUM', te: '3.2 కి.మీ బెలూం గుహలు', en: 'Natural Karst & O₂ Shafts', c: '#0284C7' },
+    { ep: 'EP 5 · FINALE', loc: 'GANI – SAKUNALA BELT', te: '1,000 MW సోలార్ ఇంజనీరింగ్!', en: '4M Panels · 400 kV National Grid', c: '#1D4ED8', active: true },
+  ];
+
+  eps.forEach((item, i) => {
+    const ry = 442 + i * 154;
+    const rev = ss(seg(t, 97.5 + i * 2.2, 99.0 + i * 2.2));
+    ctx.save();
+    ctx.globalAlpha = a * Math.max(0.28, rev);
+    drawRoundRect(ctx, 88, ry, W - 176, 136, 16);
+    ctx.fillStyle = item.active ? '#DBEAFE' : '#FAF7F0';
+    ctx.fill();
+    ctx.lineWidth = item.active ? 3.5 : 2;
+    ctx.strokeStyle = item.c;
+    ctx.stroke();
+
+    drawRoundRect(ctx, 112, ry + 18, 175, 32, 8);
+    ctx.fillStyle = item.c;
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF7';
+    ctx.font = `800 17px ${FONT_LAT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(item.ep, 199, ry + 40);
+
+    ctx.fillStyle = PAL.muted;
+    ctx.font = `700 16px ${FONT_LAT}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(item.loc, W - 112, ry + 40);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `800 28px ${FONT_TE}`;
+    ctx.fillText(item.te, 112, ry + 86);
+
+    ctx.fillStyle = item.c;
+    ctx.font = `700 18px ${FONT_LAT}`;
+    ctx.fillText(item.en, 112, ry + 116);
+    ctx.restore();
+  });
+
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------
+// MAIN FRAME RENDER LOOP
+// ------------------------------------------------------------------
+function render(t) {
+  world.update(t);
+  hud.clearRect(0, 0, W, H);
+
+  // Beat 1 (0..11.5s): Reels 1-3 Cream Parchment Map zooming to Gani-Sakunala
+  const mapAlpha = t < 9.5 ? 1 : clamp(1 - (t - 9.5) / 2.0, 0, 1);
+  if (mapAlpha > 0.01) {
+    hud.save();
+    hud.globalAlpha = mapAlpha;
+    hud.fillStyle = PAL.ocean;
+    hud.fillRect(0, 0, W, H);
+
+    const cam = evalCam(CAM_KEYS, t);
+    const proj = makeProjector(cam, 0.49);
+    drawMap(hud, proj, {
+      highlightIds: ['IND'],
+      showStates: true,
+      highlightState: 'Andhra Pradesh'
+    });
+
+    const pt = proj(78.2837, 15.6815);
+    const pulse = (t * 0.9) % 1;
+    hud.beginPath();
+    hud.arc(pt[0], pt[1], 18 + pulse * 58, 0, Math.PI * 2);
+    hud.strokeStyle = `rgba(29, 78, 216, ${0.85 * (1 - pulse)})`;
+    hud.lineWidth = 4;
+    hud.stroke();
+
+    const boxS = lerp(18, 56, ss(seg(t, 2.8, 8.2)));
+    hud.save();
+    hud.setLineDash([8, 6]);
+    hud.strokeStyle = '#D97706';
+    hud.lineWidth = 3.5;
+    hud.strokeRect(pt[0] - boxS * 1.1, pt[1] - boxS * 0.7, boxS * 2.2, boxS * 1.4);
+    hud.restore();
+
+    hud.beginPath();
+    hud.arc(pt[0], pt[1], 11, 0, Math.PI * 2);
+    hud.fillStyle = '#1D4ED8';
+    hud.fill();
+    hud.lineWidth = 4;
+    hud.strokeStyle = '#FFFDF7';
+    hud.stroke();
+
+    const tagY = clamp(pt[1] - 96, 350, 1150);
+    drawPill(hud, pt[0], tagY, 'GANI (NANDYAL) – SAKUNALA (KURNOOL)', PAL.ink, '#FFFDF7', `800 19px ${FONT_LAT}`, 26, 42);
+    drawPill(hud, pt[0], tagY + 48, '5,932 ACRES · 1,000 MW SOLAR BELT', '#1D4ED8', '#FFFDF7', `800 19px ${FONT_LAT}`, 22, 36);
+    hud.restore();
+  }
+
+  // Top Brand Badge + Dynamic SplitFlap HUD (max 4-5 chars)
+  drawBrandBadge(hud, 'EP 5 · FINALE');
+
+  if (t < 16.0) {
+    drawSplitFlapHUD(hud, 'అల్ట్రా-మెగా సోలార్', 'GANI · SAKUNALA', ['1', '0', '0', '0'], 'MW', '5,932 ACRES PLANT');
+  } else if (t < 37.3) {
+    drawSplitFlapHUD(hud, 'ప్రపంచ రికార్డ్', '2017 COMMISSIONED', ['2', '0', '1', '7'], '#1', '40 LAKH PANELS');
+  } else if (t < 55.0) {
+    drawSplitFlapHUD(hud, 'ఫోటోవోల్టాయిక్ DC', 'RAYALASEEMA SUN', ['3', '0', '0', '+'], 'DAYS', 'SILICON PV CELLS');
+  } else if (t < 65.8) {
+    drawSplitFlapHUD(hud, 'సెంట్రల్ ఇన్వర్టర్స్', 'DC TO AC STEP-UP', ['3', '3', 'K', 'V'], 'AC', 'COMBINER + INVERTER');
+  } else if (t < 84.0) {
+    drawSplitFlapHUD(hud, 'APSPCL పూలింగ్', '4 DEVELOPER BLOCKS', ['2', '2', '0', 'K'], 'V', 'PLUG & PLAY MODEL');
+  } else if (t < 97.4) {
+    drawSplitFlapHUD(hud, 'నేషనల్ గ్రిడ్', 'CLEAN ENERGY EXPORT', ['4', '0', '0', 'K'], 'V', '80 LAKH UNITS/DAY');
+  } else if (t < 116.8) {
+    drawSplitFlapHUD(hud, 'నంద్యాల–కర్నూలు', '5 HIDDEN WONDERS', ['0', '5', '/', '0', '5'], 'END', 'SERIES FINALE');
+  } else {
+    drawSplitFlapHUD(hud, 'థాంక్యూ ఆడియన్స్!', 'SERIES COMPLETE', ['N', 'E', 'X', 'T'], '?', 'COMMENT NEXT');
+  }
+
+  // Full-screen 2D Overlays & Blueprint
+  const scaleAlpha = ss(seg(t, 16.0, 17.0)) * (1 - ss(seg(t, 36.6, 37.6)));
+  drawWorldRecordAndScaleOverlay(hud, t, scaleAlpha);
+
+  draw2DElectricalBlueprintCard(hud, t);
+  drawFiveEpisodeFinaleStrip(hud, t);
+
+  // 3D-Projected Labels inside active 3D shots
+  const hidePins = scaleAlpha > 0.15 || (t >= 97.4 && t <= 117.0) || t < 9.5;
+  if (!hidePins) {
+    if (t >= 37.5 && t <= 43.2) {
+      const pSun = world.project(0.0, 2.2, -3.5);
+      if (pSun) drawPinTag(hud, pSun[0], pSun[1], '300+ ఎండ రోజులు / సంవత్సరం', 'RAYALASEEMA HIGH SOLAR IRRADIANCE', '#D97706', ss(seg(t, 38.0, 39.8)));
+    }
+
+    if (t >= 43.5 && t <= 54.8) {
+      const pPv = world.project(0.0, 1.3, 0.0);
+      if (pPv) drawPinTag(hud, pPv[0], pPv[1], 'ఫోటోవోల్టాయిక్ ఎఫెక్ట్ (DC)', 'PHOTONS -> ELECTRONS -> DC CURRENT', '#1D4ED8', ss(seg(t, 44.8, 47.0)));
+    }
+
+    if (t >= 56.0 && t <= 65.3) {
+      const pInv = world.project(11.5, 2.5, 1.5);
+      if (pInv) drawPinTag(hud, pInv[0], pInv[1], 'సెంట్రల్ ఇన్వర్టర్స్ (DC -> 33 kV AC)', 'COMBINER BOX TO HIGH-VOLTAGE AC', '#D97706', ss(seg(t, 57.5, 60.0)));
+    }
+
+    if (t >= 66.5 && t <= 83.6) {
+      const pPool = world.project(0.0, 2.2, -16.5);
+      if (pPool) drawPinTag(hud, pPool[0], pPool[1], '4 × 220 kV APSPCL పూలింగ్ స్టేషన్స్', 'GREENKO · SB · AZURE · ADANI', '#0D9488', ss(seg(t, 71.0, 74.0)));
+    }
+
+    if (t >= 84.5 && t <= 97.2) {
+      const pGrid = world.project(0.0, 8.2, -20.5);
+      if (pGrid) drawPinTag(hud, pGrid[0], pGrid[1], '400 kV నేషనల్ గ్రిడ్ సబ్‌స్టేషన్', '80 LAKH CLEAN UNITS / DAY', '#DC2626', ss(seg(t, 85.5, 88.0)));
+    }
+
+    if (t >= 117.2) {
+      const pEnd = world.project(0.0, 1.8, -2.5);
+      if (pEnd) drawPinTag(hud, pEnd[0], pEnd[1], 'NEXT అని కామెంట్ కొట్టండి!', 'FOLLOW @DOTWHYFOLIO FOR NEXT SERIES', '#1D4ED8', ss(seg(t, 118.0, 120.5)));
+    }
+  }
+
+  // Bottom CurioUI Info Card (y = H - 255)
+  const cardY = H - 255;
+  if (t < 16.0) {
+    drawInfoCard(hud, 54, cardY, W - 108, '5,932 ఎకరాల్లో 1,000 MW సోలార్!', 'నంద్యాల (గని) & కర్నూలు (శకునాల) మధ్య అల్ట్రా-మెగా ప్లాంట్', 'Gani (Gadivemula) – Sakunala (Orvakal) Belt', '#1D4ED8', 1);
+  } else if (t < 37.3) {
+    drawInfoCard(hud, 54, cardY, W - 108, '2017లో ప్రపంచ #1 సోలార్ రికార్డ్!', '40 లక్షల+ ప్యానెల్స్ · 2,000 కి.మీ అండర్‌గ్రౌండ్ కేబుల్ నెట్‌వర్క్', 'Largest Single-Site Operational Solar Park (2017)', '#D97706', 1);
+  } else if (t < 55.0) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'ఫోటోవోల్టాయిక్ ఎఫెక్ట్ -> DC పవర్!', 'రాయలసీమ 300+ ఎండ రోజులతో సిలికాన్ సెల్స్ ద్వారా విద్యుత్ ఉత్పత్తి', 'Sunlight Excites Electrons Into Low-Voltage DC', '#0284C7', 1);
+  } else if (t < 65.8) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'సెంట్రల్ ఇన్వర్టర్స్: DC -> AC!', 'స్ట్రింగ్ కంబైనర్ బాక్సుల ద్వారా 33 kV AC పవర్‌గా మార్పిడి', 'Utility-Scale String Combiner & Inverter Conversion', '#D97706', 1);
+  } else if (t < 84.0) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'APSPCL సూపర్ ప్లగ్-అండ్-ప్లే గ్రిడ్!', 'గ్రీన్‌కో, సాఫ్ట్‌బ్యాంక్, అజూర్, అదానీ -> నాలుగు 220 kV పూలింగ్ స్టేషన్స్', '4 × 250 MW Pooling Bays Collect Developer Power', '#0D9488', 1);
+  } else if (t < 97.4) {
+    drawInfoCard(hud, 54, cardY, W - 108, '400 kV గ్రిడ్ -> 80 లక్షల యూనిట్లు!', 'నేషనల్ గ్రిడ్‌లోకి రోజువారీ క్లీన్ ఎనర్జీ · లక్షల టన్నుల CO₂ సేవింగ్', 'Central 400/220 kV National Grid Evacuation', PAL.crimson, 1);
+  } else if (t < 116.8) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'నంద్యాల–కర్నూలు 5 వింతలు!', 'కోట · వజ్రాలు · 74K బూడిద · బెలూం గుహలు · 1,000 MW సోలార్', 'Complete 5-Episode Nandyal–Kurnool Heritage Series', PAL.ink, 1);
+  } else {
+    drawInfoCard(hud, 54, cardY, W - 108, '"NEXT" అని కామెంట్ చేయండి!', 'మరిన్ని తెలుగు ఇంజనీరింగ్ & హిస్టరీ కథల కోసం @dotwhyfolio ఫాలో అవ్వండి', 'Comment NEXT · Follow @dotwhyfolio', '#1D4ED8', 1);
+  }
+
+  // Remocn Solar Energy Pipeline Telemetry Strip
+  drawSolarPipelineStrip(hud, t);
+
+  // Subtitle Pill at y = 1365
+  drawSubtitlePill(hud, t, window.CUES);
+}
+
+window.render = render;
+render(0);
+window.READY = true;
+</script>
+</body>
+</html>

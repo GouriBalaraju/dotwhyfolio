@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>DotWhyFolio | Reel 4 — The Underwater Internet</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #B5D1E8;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./assets/curio_ui.js"></script>
+<script src="./assets/cues.js"></script>
+<script>
+(() => {
+  const UI = window.CurioUI;
+  const { W, H, PAL, FONT_TE, FONT_LAT, clamp, lerp, seg, ss, eo, eio, evalCam, makeProjector, drawRoundRect, drawShadowCard, drawMap, drawSplitFlapHUD, drawInfoCard, drawSubtitlePill, drawBrandBadge } = UI;
+
+  const canvas = document.getElementById('c');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  // Voiceover = 105.56s + 0.84s clean tail
+  window.DUR = 106.4;
+
+  window.EV = [
+    { t: 0.25, type: 'flip' },
+    { t: 3.55, type: 'ding' },
+    { t: 7.40, type: 'whoosh' },
+    { t: 12.10, type: 'tick' },
+    { t: 17.60, type: 'whoosh' },
+    { t: 24.70, type: 'ding' },
+    { t: 32.25, type: 'whoosh' },
+    { t: 38.70, type: 'tick' },
+    { t: 44.75, type: 'flip' },
+    { t: 49.85, type: 'ding' },
+    { t: 55.68, type: 'whoosh' },
+    { t: 63.40, type: 'tick' },
+    { t: 66.25, type: 'ding' },
+    { t: 71.78, type: 'whoosh' },
+    { t: 77.10, type: 'flip' },
+    { t: 82.60, type: 'flip' },
+    { t: 87.30, type: 'whoosh' },
+    { t: 94.82, type: 'thump' },
+    { t: 99.05, type: 'ding' },
+  ];
+
+  const CAM_KEYS = [
+    { t: 0.0,   lon: 74.0, lat: 15.0, spanLon: 34.0 },  // Hook: India + Arabian Sea + Bay of Bengal
+    { t: 7.4,   lon: 74.0, lat: 15.0, spanLon: 34.0 },  // Hold hook
+    { t: 10.5,  lon: 56.0, lat: 16.0, spanLon: 112.0 }, // Global subsea cable view
+    { t: 32.0,  lon: 56.0, lat: 16.0, spanLon: 112.0 },
+    { t: 71.5,  lon: 56.0, lat: 16.0, spanLon: 112.0 },
+    { t: 74.5,  lon: 77.5, lat: 16.5, spanLon: 24.0 },  // India Coastal Gateways (Mumbai & Chennai)
+    { t: 87.2,  lon: 77.5, lat: 16.5, spanLon: 24.0 },
+    { t: 94.5,  lon: 78.5, lat: 20.5, spanLon: 28.0 },  // Slight pull-back for Part 5 GPS constellation
+    { t: 106.4, lon: 78.5, lat: 20.5, spanLon: 28.0 },
+  ];
+
+  const PT_MUMBAI  = [72.88, 19.08];
+  const PT_CHENNAI = [80.27, 13.08];
+
+  function drawPin(proj, lonlat, labelTe, labelSub, color, alpha, pulseT = 0, placeBelow = false) {
+    if (alpha <= 0.01) return;
+    const [px, py] = proj(lonlat[0], lonlat[1]);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (pulseT > 0) {
+      const r = 14 + 28 * ((pulseT * 1.15) % 1);
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = alpha * (1 - ((pulseT * 1.15) % 1)) * 0.65;
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.globalAlpha = alpha;
+    }
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(px, py, 10, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = PAL.white; ctx.lineWidth = 3; ctx.stroke();
+
+    ctx.font = `700 22px ${FONT_TE}`;
+    const wTe = ctx.measureText(labelTe).width;
+    ctx.font = `600 18px ${FONT_LAT}`;
+    const wSub = labelSub ? ctx.measureText(labelSub).width : 0;
+    const bw = Math.max(wTe, wSub) + 34;
+    const bh = labelSub ? 64 : 40;
+    const bx = clamp(px - bw / 2, 48, W - bw - 120);
+    const by = placeBelow ? (py + 18) : (py - bh - 18);
+    drawShadowCard(ctx, bx, by, bw, bh, 12, PAL.cardBg, alpha);
+    ctx.fillStyle = color;
+    drawRoundRect(ctx, bx, by, 7, bh, [12, 0, 0, 12]); ctx.fill();
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `700 22px ${FONT_TE}`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(labelTe, bx + 18, by + 10);
+    if (labelSub) {
+      ctx.fillStyle = color; ctx.font = `700 18px ${FONT_LAT}`;
+      ctx.fillText(labelSub, bx + 18, by + 37);
+    }
+    ctx.restore();
+  }
+
+  function drawCableRoutes(proj, t, routes, alpha) {
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    for (let rIdx = 0; rIdx < routes.length; rIdx++) {
+      const { pts: geoPts, color } = routes[rIdx];
+      const pts = geoPts.map(([lo, la]) => proj(lo, la));
+      ctx.strokeStyle = color === '#0284C7' ? 'rgba(2,132,199,0.28)' : 'rgba(15,118,110,0.28)';
+      ctx.lineWidth = 11;
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y));
+      ctx.stroke();
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 4.2;
+      ctx.stroke();
+
+      for (let p = 0; p < 3; p++) {
+        const u = ((t * 0.55 + rIdx * 0.21 + p * 0.33) % 1);
+        const segs = pts.length - 1;
+        const pos = u * segs;
+        const si = Math.min(segs - 1, Math.floor(pos));
+        const su = pos - si;
+        const px = lerp(pts[si][0], pts[si + 1][0], su);
+        const py = lerp(pts[si][1], pts[si + 1][1], su);
+        ctx.fillStyle = '#FBBF24';
+        ctx.beginPath(); ctx.arc(px, py, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath(); ctx.arc(px, py, 2.8, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawSatelliteIcon(cx, cy, scale, crossed, alpha) {
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+    // Solar wings
+    ctx.fillStyle = '#0284C7';
+    ctx.fillRect(-52, -10, 34, 20);
+    ctx.fillRect(18, -10, 34, 20);
+    // Body
+    ctx.fillStyle = PAL.navy;
+    drawRoundRect(ctx, -16, -16, 32, 32, 6); ctx.fill();
+    // Dish
+    ctx.strokeStyle = '#9FB0C7'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(0, 20, 12, Math.PI * 0.15, Math.PI * 0.85); ctx.stroke();
+    if (crossed) {
+      ctx.strokeStyle = PAL.crimson; ctx.lineWidth = 7; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-48, -34); ctx.lineTo(48, 34); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(48, -34); ctx.lineTo(-48, 34); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  const GLOBAL_ROUTES = [
+    { pts: [[-5, 48], [15, 36], [32, 31], [43, 12.5], [58, 20], PT_MUMBAI], color: '#0284C7' },
+    { pts: [[54, 25], [63, 22], PT_MUMBAI], color: '#0284C7' },
+    { pts: [[18, -34], [42, -18], [55, 2], PT_MUMBAI], color: PAL.teal },
+    { pts: [PT_MUMBAI, [75, 10], [80, 6.5], [94, 5.5], [103.8, 1.3]], color: PAL.teal },
+    { pts: [PT_CHENNAI, [85, 10.5], [93, 7], [103.8, 1.3], [114, 22], [139, 35]], color: '#0284C7' },
+  ];
+
+  window.render = function(t) {
+    const cam = evalCam(CAM_KEYS, t);
+    const proj = makeProjector(cam, 0.49);
+
+    drawMap(ctx, proj, {
+      highlightIds: ['IND'],
+      showStates: t >= 71.75 && t < 95.0,
+      highlightState: null
+    });
+
+    // Dark seabed ocean wash during deep cutaway beats (17.5 -> 71.75)
+    if (t >= 17.4 && t < 72.2) {
+      const wash = Math.min(ss(seg(t, 17.4, 18.2)), 1 - ss(seg(t, 71.2, 72.2)));
+      ctx.save();
+      ctx.fillStyle = `rgba(18, 28, 42, ${0.42 * wash})`;
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
+
+    drawBrandBadge(ctx, 'PART 4');
+
+    // --- BEAT 1: HOOK (0.00 - 7.39) ---
+    if (t < 7.39) {
+      const a = 1 - ss(seg(t, 6.9, 7.39));
+      drawSplitFlapHUD(ctx, 'ఇంటర్నెట్ రహస్యం', 'WHERE DATA ACTUALLY TRAVELS', ['9', '9', '%'], 'SEA', 'స్పేస్ శాటిలైట్ల నుంచి కాదు — సముద్ర గర్భం నుంచి!', a);
+      drawCableRoutes(proj, t, GLOBAL_ROUTES, a * eo(seg(t, 0.3, 1.2)));
+      drawSatelliteIcon(840, 440, 1.25, t >= 3.5, a * eo(seg(t, 0.6, 1.4)));
+      drawPin(proj, PT_MUMBAI, 'ముంబై', 'Subsea Hub', PAL.teal, a * ss(seg(t, 1.0, 1.8)), t);
+      drawInfoCard(ctx, 44, 348, 680, '99% సముద్రం అడుగున!', 'శాటిలైట్లు మోసేది 1% లోపే!', '99%+ travels under the ocean floor', PAL.crimson, a);
+    }
+
+    // --- BEAT 2: GLOBAL SCALE & PIPE CUTAWAY (7.39 - 32.21) ---
+    else if (t < 32.21) {
+      const a = eo(seg(t, 7.39, 8.0)) * (1 - ss(seg(t, 31.65, 32.21)));
+      const inCutaway = t >= 17.5;
+      drawSplitFlapHUD(
+        ctx,
+        inCutaway ? 'కేబుల్ లోపల ఏముంది?' : 'సముద్ర గర్భ నెట్‌వర్క్',
+        inCutaway ? 'GARDEN HOSE → GLASS HAIR' : 'SUBMARINE CABLE NETWORK',
+        inCutaway ? ['1', '7', 'm', 'm'] : ['6', '0', '0', '+'],
+        inCutaway ? 'SIZE' : 'CABLES',
+        inCutaway ? 'బయట వాటర్ పైప్ మందం · లోపల వెంట్రుకంత గాజు ఫైబర్!' : '14 లక్షల కిలోమీటర్ల పొడవుతో 600+ కేబుల్స్!',
+        a
+      );
+
+      if (!inCutaway) {
+        drawCableRoutes(proj, t, GLOBAL_ROUTES, a);
+        drawInfoCard(ctx, 44, 348, 720, '14,00,000 km!', 'ప్రపంచవ్యాప్తంగా 600+ సబ్మెరైన్ కేబుల్స్', '35× Earth circumference under the sea', PAL.teal, a);
+      } else {
+        // Cross-section diagram card (y=585..1190)
+        const ca = a * eo(seg(t, 17.6, 18.4));
+        const cx = 60, cy = 585, cw = 960, ch = 590;
+        drawShadowCard(ctx, cx, cy, cw, ch, 26, PAL.navy, ca);
+        ctx.save();
+        ctx.globalAlpha = ca;
+        ctx.fillStyle = '#9FB0C7'; ctx.font = `700 22px ${FONT_LAT}`;
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillText('DEEP-OCEAN CABLE CROSS-SECTION', cx + 38, cy + 28);
+
+        // Telescoping concentric cutaway layers running left -> right
+        const midY = cy + 295;
+        // 1. Outer Polyethylene Sheath (17mm hose)
+        ctx.fillStyle = '#1E293B'; ctx.strokeStyle = '#64748B'; ctx.lineWidth = 4;
+        drawRoundRect(ctx, cx + 40, midY - 125, 290, 250, 24); ctx.fill(); ctx.stroke();
+        // 2. Steel Armor Wires
+        ctx.fillStyle = '#94A3B8';
+        drawRoundRect(ctx, cx + 330, midY - 94, 190, 188, 16); ctx.fill();
+        // 3. Copper Power Conductor
+        ctx.fillStyle = '#D97706';
+        drawRoundRect(ctx, cx + 520, midY - 62, 160, 124, 14); ctx.fill();
+        // 4. Micron-Thin Glass Fiber Core
+        const glow = a * eo(seg(t, 24.7, 26.0));
+        ctx.fillStyle = glow > 0.2 ? '#38BDF8' : '#E2E8F0';
+        drawRoundRect(ctx, cx + 680, midY - 14, 190, 28, 14); ctx.fill();
+
+        // Pulsing light packets inside glass core
+        for (let k = 0; k < 4; k++) {
+          const px = cx + 695 + (((t * 240 + k * 45) % 165));
+          ctx.fillStyle = '#FBBF24';
+          ctx.beginPath(); ctx.arc(px, midY, 8, 0, Math.PI * 2); ctx.fill();
+        }
+
+        // Layer callouts above & below cutaway
+        ctx.fillStyle = '#F8FAFC'; ctx.font = `700 24px ${FONT_TE}`;
+        ctx.textAlign = 'center';
+        ctx.fillText('1. వాటర్ పైప్ మందం', cx + 185, midY - 170);
+        ctx.fillStyle = '#CBD5E1'; ctx.font = `600 18px ${FONT_LAT}`;
+        ctx.fillText('17mm Outer Jacket', cx + 185, midY + 148);
+
+        ctx.fillStyle = '#FBBF24'; ctx.font = `700 22px ${FONT_TE}`;
+        ctx.fillText('2. స్టీల్ & కాపర్', cx + 495, midY - 135);
+
+        ctx.fillStyle = '#38BDF8'; ctx.font = `800 25px ${FONT_TE}`;
+        ctx.fillText('3. గాజు ఫైబర్ (లైట్)', cx + 775, midY - 76);
+        ctx.fillStyle = '#BAE6FD'; ctx.font = `700 18px ${FONT_LAT}`;
+        ctx.fillText('8 µm Hair-Thin Glass', cx + 775, midY + 46);
+        ctx.restore();
+
+        drawInfoCard(ctx, 44, 348, 720, 'వాటర్ పైప్ → గాజు ఫైబర్!', 'లోపల మనిషి వెంట్రుక కంటే సన్నని గాజు దారం', 'Data shoots through pure glass as light', PAL.amber, ca);
+      }
+    }
+
+    // --- BEAT 3: LATENCY RACE — SATELLITE 600ms VS FIBER 40ms (32.21 - 55.66) ---
+    else if (t < 55.66) {
+      const a = eo(seg(t, 32.21, 32.8)) * (1 - ss(seg(t, 55.12, 55.66)));
+      const showSpeed = t >= 44.7;
+      drawSplitFlapHUD(
+        ctx,
+        'శాటిలైట్ vs సముద్ర కేబుల్',
+        'LATENCY COMPARISON RACE',
+        showSpeed ? ['0', '4', '0'] : ['6', '0', '0'],
+        'ms',
+        showSpeed ? 'గాజు ఫైబర్ వేగం = 2,00,000 km/s!' : 'శాటిలైట్ ఎత్తు = 36,000 km → భారీ ఆలస్యం!',
+        a
+      );
+
+      // Comparison Card (y=585..1195)
+      const cx = 60, cy = 585, cw = 960, ch = 595;
+      drawShadowCard(ctx, cx, cy, cw, ch, 26, PAL.cardBg, a);
+      ctx.save();
+      ctx.globalAlpha = a;
+
+      // Top Track: Geostationary Satellite (Slow)
+      ctx.fillStyle = '#FEF2F2';
+      drawRoundRect(ctx, cx + 32, cy + 32, cw - 64, 246, 18); ctx.fill();
+      ctx.fillStyle = PAL.crimson; ctx.font = `800 28px ${FONT_TE}`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText('1. స్పేస్ శాటిలైట్ (36,000 km పైకి → కిందికి)', cx + 56, cy + 52);
+
+      // Triangle signal path: Phone A -> Sat -> Phone B
+      const ax = cx + 130, bx = cx + 820, groundY = cy + 236, satY = cy + 128;
+      drawSatelliteIcon((ax + bx) / 2, satY - 8, 0.72, false, a);
+      ctx.strokeStyle = 'rgba(217,30,42,0.35)'; ctx.lineWidth = 4; ctx.setLineDash([10, 8]);
+      ctx.beginPath(); ctx.moveTo(ax, groundY); ctx.lineTo((ax + bx) / 2, satY); ctx.lineTo(bx, groundY); ctx.stroke();
+      ctx.setLineDash([]);
+      // Slow pulsing dot along triangle
+      const su = (t * 0.42) % 1;
+      const sx = su < 0.5 ? lerp(ax, (ax + bx) / 2, su * 2) : lerp((ax + bx) / 2, bx, (su - 0.5) * 2);
+      const sy = su < 0.5 ? lerp(groundY, satY, su * 2) : lerp(satY, groundY, (su - 0.5) * 2);
+      ctx.fillStyle = PAL.crimson; ctx.beginPath(); ctx.arc(sx, sy, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = PAL.crimson; ctx.font = `800 32px ${FONT_LAT}`;
+      ctx.textAlign = 'right';
+      ctx.fillText('~600 ms', cx + cw - 56, cy + 52);
+
+      // Bottom Track: Subsea Fiber (Instant)
+      const fAlpha = a * eo(seg(t, 44.5, 45.4));
+      ctx.globalAlpha = fAlpha;
+      ctx.fillStyle = '#ECFDF5';
+      drawRoundRect(ctx, cx + 32, cy + 306, cw - 64, 250, 18); ctx.fill();
+      ctx.fillStyle = PAL.teal; ctx.font = `800 28px ${FONT_TE}`;
+      ctx.textAlign = 'left';
+      ctx.fillText('2. సముద్ర గర్భ ఫైబర్ (2,00,000 km/s లైట్!)', cx + 56, cy + 326);
+      ctx.fillStyle = PAL.green; ctx.font = `800 34px ${FONT_LAT}`;
+      ctx.textAlign = 'right';
+      ctx.fillText('~40 ms ⚡', cx + cw - 56, cy + 324);
+
+      const fy = cy + 448;
+      ctx.strokeStyle = PAL.teal; ctx.lineWidth = 10; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(ax, fy); ctx.lineTo(bx, fy); ctx.stroke();
+      for (let p = 0; p < 3; p++) {
+        const fu = ((t * 1.9 + p * 0.33) % 1);
+        ctx.fillStyle = '#FBBF24';
+        ctx.beginPath(); ctx.arc(lerp(ax, bx, fu), fy, 11, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = PAL.muted; ctx.font = `700 22px ${FONT_TE}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('శాటిలైట్ కంటే దాదాపు 15 రెట్లు వేగవంతం!', (ax + bx) / 2, fy + 40);
+      ctx.restore();
+
+      drawInfoCard(ctx, 44, 348, 720, showSpeed ? '40ms vs 600ms!' : '36,000 km దూరం!', showSpeed ? 'సెకనుకు 2 లక్షల km లైట్ వేగం!' : 'శాటిలైట్ సిగ్నల్‌కు అర సెకనుకు పైగా ఆలస్యం', 'Physics makes ocean fiber 15× lower latency', showSpeed ? PAL.teal : PAL.crimson, a);
+    }
+
+    // --- BEAT 4: OPTICAL REPEATERS UNDER THE SEA (55.66 - 71.75) ---
+    else if (t < 71.75) {
+      const a = eo(seg(t, 55.66, 56.3)) * (1 - ss(seg(t, 71.16, 71.75)));
+      drawSplitFlapHUD(ctx, 'అడుగున లైట్ బూస్టర్లు', 'EDFA OPTICAL REPEATERS', ['5', '0', '-', '8', '0'], 'KM', 'ప్రతి 50–80 km కు హై వోల్టేజ్ బూస్ట్!', a);
+
+      const cx = 60, cy = 585, cw = 960, ch = 590;
+      drawShadowCard(ctx, cx, cy, cw, ch, 26, '#142236', a);
+      ctx.save();
+      ctx.globalAlpha = a;
+
+      // Water surface wave at top of ocean cutaway
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      drawRoundRect(ctx, cx + 28, cy + 28, cw - 56, 460, 18); ctx.fill();
+      // Ocean floor ridge at bottom
+      ctx.fillStyle = '#2A2520';
+      ctx.beginPath();
+      ctx.moveTo(cx + 28, cy + 440);
+      ctx.lineTo(cx + 240, cy + 426); ctx.lineTo(cx + 520, cy + 446);
+      ctx.lineTo(cx + 760, cy + 428); ctx.lineTo(cx + cw - 28, cy + 438);
+      ctx.lineTo(cx + cw - 28, cy + 560); ctx.lineTo(cx + 28, cy + 560);
+      ctx.closePath(); ctx.fill();
+
+      // Main seabed cable
+      const ky = cy + 408;
+      ctx.strokeStyle = '#0EA5E9'; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.moveTo(cx + 60, ky); ctx.lineTo(cx + cw - 60, ky); ctx.stroke();
+
+      // Animated light beams along seabed cable (drawn BEFORE EDFA boxes so labels stay crisp)
+      for (let p = 0; p < 4; p++) {
+        const lx = lerp(cx + 70, cx + cw - 70, (t * 0.55 + p * 0.25) % 1);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath(); ctx.arc(lx, ky, 7, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // 3 EDFA Optical Repeater Capsules spaced across floor
+      const rxList = [cx + 250, cx + 540, cx + 830];
+      for (let i = 0; i < rxList.length; i++) {
+        const rx = rxList[i];
+        const pulse = 0.65 + 0.35 * Math.sin(t * 5 - i * 1.4);
+        ctx.fillStyle = `rgba(251, 191, 36, ${0.24 * pulse})`;
+        ctx.beginPath(); ctx.arc(rx, ky, 44, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#F59E0B';
+        drawRoundRect(ctx, rx - 38, ky - 22, 76, 44, 10); ctx.fill();
+        ctx.fillStyle = PAL.ink; ctx.font = `800 18px ${FONT_LAT}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('EDFA', rx, ky + 1);
+      }
+
+      // Labels inside diagram
+      ctx.fillStyle = '#FBBF24'; ctx.font = `800 28px ${FONT_TE}`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillText('ప్రతి 50–80 km కు ఆప్టికల్ రిపీటర్ (Signal Booster)', cx + cw / 2, cy + 160);
+      ctx.fillStyle = '#BAE6FD'; ctx.font = `700 22px ${FONT_TE}`;
+      ctx.fillText('తీరం నుండి పంపే High-Voltage DC కరెంట్‌తో శక్తి పొందుతాయి!', cx + cw / 2, cy + 216);
+
+      // Bracket between Repeater 1 and Repeater 2
+      ctx.strokeStyle = '#9FB0C7'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(rxList[0], ky - 56); ctx.lineTo(rxList[1], ky - 56); ctx.stroke();
+      ctx.fillStyle = '#F8FAFC'; ctx.font = `800 22px ${FONT_LAT}`;
+      ctx.fillText('50–80 km', (rxList[0] + rxList[1]) / 2, ky - 86);
+      ctx.restore();
+
+      drawInfoCard(ctx, 44, 348, 720, '50–80 km రిపీటర్స్', 'బలహీనమైన లైట్‌ను తిరిగి బూస్ట్ చేస్తాయి', 'Powered by high-voltage DC from shore', PAL.amber, a);
+    }
+
+    // --- BEAT 5: INDIA GATEWAYS MUMBAI & CHENNAI (71.75 - 87.26) ---
+    else if (t < 87.26) {
+      const a = eo(seg(t, 71.75, 72.4)) * (1 - ss(seg(t, 86.68, 87.26)));
+      drawSplitFlapHUD(ctx, 'ఇండియా ఇంటర్నెట్ ద్వారాలు', 'INDIA LANDING STATIONS', ['0', '2'], 'HUBS', 'ముంబై (West)  ·  చెన్నై (East)', a);
+
+      const westRoutes = [GLOBAL_ROUTES[0], GLOBAL_ROUTES[1], GLOBAL_ROUTES[2]];
+      const eastRoutes = [GLOBAL_ROUTES[3], GLOBAL_ROUTES[4]];
+
+      const wAlpha = a * eo(seg(t, 76.8, 77.6));
+      const eAlpha = a * eo(seg(t, 82.3, 83.2));
+      drawCableRoutes(proj, t, westRoutes, wAlpha);
+      drawCableRoutes(proj, t, eastRoutes, eAlpha);
+
+      drawPin(proj, PT_MUMBAI, '1. ముంబై గేట్‌వే', 'Europe · Middle East', '#0284C7', wAlpha, t);
+      drawPin(proj, PT_CHENNAI, '2. చెన్నై గేట్‌వే', 'Singapore · Asia-Pacific', PAL.teal, eAlpha, t >= 82.6 ? t : 0);
+
+      drawInfoCard(ctx, 44, 348, 720, 'ముంబై & చెన్నై!', 'అంతర్జాతీయ కేబుల్స్ ప్రధాన ల్యాండింగ్ హబ్స్', 'Mumbai (West routes) · Chennai (East routes)', PAL.teal, a);
+    }
+
+    // --- BEAT 6: WRAP + PART 5 GPS TEASE (87.26 - 106.40) ---
+    else {
+      const a = eo(seg(t, 87.26, 87.9));
+      const isPart5 = t >= 94.8;
+      drawSplitFlapHUD(
+        ctx,
+        isPart5 ? 'తదుపరి ఎపిసోడ్ · PART 5' : 'సముద్రం అడుగున ఫైబర్!',
+        isPart5 ? 'NEXT: HOW GPS WORKS OFFLINE' : 'EVERY CLICK = UNDERSEA LIGHT',
+        isPart5 ? ['P', 'T', '-', '0', '5'] : ['9', '9', '%'],
+        isPart5 ? 'NEXT' : 'SEA',
+        isPart5 ? 'నెట్‌వర్క్ లేని అడవిలో GPS ఎలా పనిచేస్తుంది?' : 'అండర్‌సీ గ్లాస్ ఫైబర్ ద్వారా ఇంటర్నెట్!',
+        a
+      );
+
+      if (!isPart5) {
+        drawCableRoutes(proj, t, GLOBAL_ROUTES, a);
+        drawPin(proj, PT_MUMBAI, 'ముంబై', 'Subsea Hub', '#0284C7', a);
+        drawPin(proj, PT_CHENNAI, 'చెన్నై', 'Subsea Hub', PAL.teal, a);
+        drawInfoCard(ctx, 44, 348, 720, 'సముద్రం అడుగున లైట్!', 'ప్రతి రీల్ ఆకాశం నుంచి కాదు, సముద్రం నుంచి!', 'Follow @dotwhyfolio', PAL.navy, a);
+      } else {
+        const p5a = eo(seg(t, 94.8, 95.6));
+        // 3 Orbiting GPS Satellites beaming rings down to an offline pin in center India
+        const centerGeo = [79.0, 21.5];
+        const [gx, gy] = proj(centerGeo[0], centerGeo[1]);
+        const sats = [[gx - 250, 665], [gx + 250, 665], [gx, 600]];
+        ctx.save();
+        ctx.globalAlpha = p5a;
+        for (let si = 0; si < sats.length; si++) {
+          const [sx, sy] = sats[si];
+          drawShadowCard(ctx, sx - 68, sy - 44, 136, 88, 18, PAL.cardBg, p5a);
+          drawSatelliteIcon(sx, sy, 0.95, false, p5a);
+          ctx.strokeStyle = 'rgba(217,30,42,0.55)'; ctx.lineWidth = 3.5; ctx.setLineDash([9, 8]);
+          ctx.beginPath(); ctx.moveTo(sx, sy + 44); ctx.lineTo(gx, gy); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        // Concentric offline GPS lock circles
+        for (let r = 1; r <= 3; r++) {
+          const rad = ((t * 45 + r * 35) % 110);
+          ctx.strokeStyle = PAL.crimson;
+          ctx.globalAlpha = p5a * (1 - rad / 110) * 0.75;
+          ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(gx, gy, rad, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.restore();
+
+        drawPin(proj, centerGeo, 'నెట్‌వర్క్ జీరో (Offline)', 'GPS Signal Lock!', PAL.crimson, p5a, t);
+        drawInfoCard(ctx, 44, 348, 740, 'PART 5 · GPS రహస్యం?', 'నెట్‌వర్క్ లేకున్నా లొకేషన్ ఎలా వస్తుంది?', 'Comment PART5 & Follow @dotwhyfolio', PAL.crimson, p5a);
+      }
+    }
+
+    drawSubtitlePill(ctx, t, window.CUES);
+  };
+
+  window.TEXTS = function(t) {
+    const c = (window.CUES || []).find(q => t >= q.t0 && t <= q.t1);
+    return { t: Number(t.toFixed(2)), subtitle: c ? c.text : '' };
+  };
+
+  Promise.resolve(document.fonts && document.fonts.ready).then(() => {
+    window.render(0);
+    window.READY = true;
+  });
+})();
+</script>
+</body>
+</html>

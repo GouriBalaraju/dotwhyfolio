@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=1080, height=1920, initial-scale=1" />
+<title>AP 3,000 Eco-Friendly Buses 2027 — DotWhyFolio</title>
+<style>
+  @font-face {
+    font-family: 'Kohinoor Telugu';
+    src: url('./assets/fonts/NotoSansTelugu.ttf') format('truetype');
+    font-weight: 100 900;
+    font-display: block;
+  }
+  @font-face {
+    font-family: 'Ramabhadra';
+    src: url('./assets/fonts/Ramabhadra-Regular.ttf') format('truetype');
+    font-weight: 400 800;
+    font-display: block;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1080px;
+    height: 1920px;
+    overflow: hidden;
+    background: #FAF7F0;
+  }
+  canvas#c {
+    display: block;
+    width: 1080px;
+    height: 1920px;
+  }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+
+<script src="./assets/curio_ui.js"></script>
+<script src="./assets/ap_districts_28.js"></script>
+<script src="./assets/dotwhy_avatar.js"></script>
+<script src="./assets/voice_env.js"></script>
+<script src="./assets/cues.js"></script>
+<script src="./assets/ebus_3d.js"></script>
+
+<script type="module">
+import * as THREE from './assets/vendor/three.module.min.js';
+window.THREE = THREE;
+
+const UI = window.CurioUI;
+const { PAL, W, H, FONT_TE, FONT_LAT, clamp, lerp, seg, ss, eo, eio, drawRoundRect, drawShadowCard } = UI;
+
+const DUR = 85.78;
+window.DUR = DUR;
+
+// Procedural SFX events matched to mix.py (flip, tick, whoosh, thump, ding)
+window.EV = [
+  { t: 0.15,  type: 'thump' },
+  { t: 2.20,  type: 'whoosh' },
+  { t: 5.30,  type: 'ding' },
+  { t: 8.30,  type: 'flip' },
+  { t: 13.70, type: 'whoosh' },
+  { t: 15.90, type: 'flip' },
+  { t: 19.65, type: 'tick' },
+  { t: 20.50, type: 'tick' },
+  { t: 21.30, type: 'tick' },
+  { t: 22.10, type: 'tick' },
+  { t: 23.40, type: 'tick' },
+  { t: 24.30, type: 'tick' },
+  { t: 25.20, type: 'tick' },
+  { t: 26.90, type: 'tick' },
+  { t: 27.80, type: 'tick' },
+  { t: 28.70, type: 'tick' },
+  { t: 29.80, type: 'tick' },
+  { t: 31.40, type: 'ding' },
+  { t: 33.35, type: 'whoosh' },
+  { t: 36.15, type: 'flip' },
+  { t: 38.85, type: 'ding' },
+  { t: 41.75, type: 'whoosh' },
+  { t: 44.10, type: 'flip' },
+  { t: 46.40, type: 'flip' },
+  { t: 47.90, type: 'flip' },
+  { t: 52.15, type: 'whoosh' },
+  { t: 54.70, type: 'ding' },
+  { t: 59.50, type: 'whoosh' },
+  { t: 62.40, type: 'ding' },
+  { t: 67.25, type: 'flip' },
+  { t: 68.90, type: 'thump' },
+  { t: 70.80, type: 'ding' },
+  { t: 76.15, type: 'flip' },
+  { t: 80.90, type: 'ding' }
+];
+
+// Speech gaps where 104 BPM underscore rises slightly
+window.PAUSES = [
+  [6.44, 6.87], [13.32, 13.73], [32.97, 33.34], [51.72, 52.15], [68.51, 68.91]
+];
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+// Init 3D Engine
+const glCanvas = window.EBus3D.init(W, H);
+
+// Subtle custom per-city callout offsets so coastal/Tirupati clusters never overlap
+const PIN_OFFSETS = {
+  'Visakhapatnam': { dx: 55,  dy: -38 },
+  'Kakinada':      { dx: 78,  dy: -22 },
+  'Rajahmundry':   { dx: -92, dy: -46 },
+  'Vijayawada':    { dx: 82,  dy: -48 },
+  'Amaravati':     { dx: -94, dy: -42 },
+  'Guntur':        { dx: -76, dy: 34  },
+  'Nellore':       { dx: 72,  dy: -24 },
+  'Kurnool':       { dx: -68, dy: -40 },
+  'Kadapa':        { dx: 72,  dy: -16 },
+  'Anantapur':     { dx: -86, dy: 24  },
+  'Tirupati City': { dx: 92,  dy: 28  },
+  'Tirumala Ghat': { dx: -82, dy: -56 },
+  'Godavari CNG':  { dx: 86,  dy: -54 },
+};
+
+function getSpeechAmp(t) {
+  const env = window.VOICE_ENV || [];
+  if (!env.length) return 0;
+  const idx = clamp(Math.floor(t * 30), 0, env.length - 1);
+  return env[idx] || 0;
+}
+
+function drawPillTag(x, y, text, bg, fg, borderCol = null, alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `800 22px ${FONT_LAT}`;
+  const tw = ctx.measureText(text).width;
+  const pw = tw + 36, ph = 46;
+  drawShadowCard(ctx, x - pw / 2, y - ph / 2, pw, ph, 23, bg, alpha);
+  if (borderCol) {
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 2.5;
+    drawRoundRect(ctx, x - pw / 2, y - ph / 2, pw, ph, 23);
+    ctx.stroke();
+  }
+  ctx.fillStyle = fg;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x, y + 1);
+  ctx.restore();
+}
+
+function drawBackground(t) {
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0.0, '#FAF7F0');
+  grad.addColorStop(0.55, '#F3EDE0');
+  grad.addColorStop(1.0, '#EAE2D0');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle warm sun halo behind active 3D stage (y ~ 760)
+  const rad = ctx.createRadialGradient(W * 0.5, 760, 60, W * 0.5, 760, 560);
+  rad.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+  rad.addColorStop(1, 'rgba(250, 247, 240, 0)');
+  ctx.fillStyle = rad;
+  ctx.fillRect(0, 320, W, 940);
+
+  // Faint editorial grid ticks inside active zone
+  ctx.save();
+  ctx.fillStyle = 'rgba(130, 122, 106, 0.14)';
+  for (let gx = 84; gx <= W - 84; gx += 64) {
+    for (let gy = 380; gy <= 1220; gy += 64) {
+      ctx.fillRect(gx - 1, gy - 1, 2, 2);
+    }
+  }
+  ctx.restore();
+}
+
+function drawCityMapLabels(t) {
+  const pins = window.EBus3D.getProjectedCityPins(t).filter(p => p.u > 0.02);
+  ctx.save();
+  ctx.font = `800 20px ${FONT_LAT}`;
+  const placed = pins.map(p => {
+    const off = PIN_OFFSETS[p.label] || { dx: 0, dy: -42 };
+    const text = `${p.label.toUpperCase()} · ${p.count}`;
+    const w = ctx.measureText(text).width + 26;
+    const h = 38;
+    const lx = clamp(p.x + off.dx, w / 2 + 28, W - w / 2 - 28);
+    const ly = clamp(p.y + off.dy, 448, 1140);
+    return { p, text, w, h, lx, ly };
+  });
+
+  // Gentle 2D relaxation pass to eliminate any label-label collisions
+  for (let it = 0; it < 6; it++) {
+    for (let i = 0; i < placed.length; i++) {
+      for (let j = i + 1; j < placed.length; j++) {
+        const a = placed[i], b = placed[j];
+        const minDx = (a.w + b.w) / 2 + 12;
+        const minDy = (a.h + b.h) / 2 + 10;
+        const dx = b.lx - a.lx, dy = b.ly - a.ly;
+        if (Math.abs(dx) < minDx && Math.abs(dy) < minDy) {
+          const pushY = (minDy - Math.abs(dy)) * 0.55 * (dy >= 0 ? 1 : -1 || -1);
+          a.ly = clamp(a.ly - pushY, 448, 1140);
+          b.ly = clamp(b.ly + pushY, 448, 1140);
+        }
+      }
+    }
+  }
+
+  for (const item of placed) {
+    const { p, text, w, h, lx, ly } = item;
+    ctx.save();
+    ctx.globalAlpha = p.u;
+    ctx.strokeStyle = p.tier === '300' ? '#B45309' : (p.tier === 'cng' ? '#0F766E' : '#1E293B');
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(clamp(p.x, 30, W - 30), clamp(p.y, 400, 1200));
+    ctx.lineTo(lx, ly);
+    ctx.stroke();
+
+    const bg = p.tier === '300' ? '#FEF3C7' : (p.tier === '100' ? '#FEE2E2' : (p.tier === 'cng' ? '#CCFBF1' : '#EFF6FF'));
+    const fg = p.tier === '300' ? '#92400E' : (p.tier === '100' ? '#991B1B' : (p.tier === 'cng' ? '#115E59' : '#1E3A8A'));
+    const border = p.tier === '300' ? '#D97706' : (p.tier === '100' ? '#DC2626' : (p.tier === 'cng' ? '#0F766E' : '#2563EB'));
+
+    drawShadowCard(ctx, lx - w / 2, ly - h / 2, w, h, 10, bg, p.u);
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 2;
+    drawRoundRect(ctx, lx - w / 2, ly - h / 2, w, h, 10);
+    ctx.stroke();
+
+    ctx.fillStyle = fg;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, lx, ly + 1);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawActiveStageCallouts(t) {
+  // Contextual overlays strictly inside active zone y=356..490 & 1120..1225
+  if (t < 6.8) {
+    const aOut = 1 - ss(seg(t, 2.2, 4.6));
+    if (aOut > 0.02) drawPillTag(270, 420, 'OLD DIESEL RTC · EXITING', '#FEE2E2', '#991B1B', '#DC2626', aOut);
+    const aIn = eo(seg(t, 2.8, 4.2));
+    if (aIn > 0.02) drawPillTag(780, 420, 'NEW AC E-BUS · ARRIVING', '#DCFCE7', '#14532D', '#16A34A', aIn);
+  } else if (t < 13.7) {
+    drawPillTag(540, 404, '1,050 BUSES ALREADY SANCTIONED', '#1E2B3E', '#FBBF24', '#F59E0B', 1);
+  } else if (t < 33.34) {
+    drawCityMapLabels(t);
+    if (t < 19.6) {
+      drawPillTag(540, 396, 'PHASE 1: PM e-BUS SEWA (1,050 BUSES)', '#1E2B3E', '#FFFFFF', '#D97706', 1);
+    } else if (t >= 31.3) {
+      drawPillTag(540, 382, 'TIRUMALA GHAT SPECIAL: 300 AC E-BUSES', '#FEF3C7', '#92400E', '#D97706', 1);
+    }
+  } else if (t < 41.75) {
+    drawCityMapLabels(t);
+    drawPillTag(540, 382, '29 DEPOTS: 1,450 EV (TENDER) · +500 CNG', '#1E2B3E', '#34D399', '#10B981', 1);
+    drawPillTag(540, 442, 'NOTE: 1,450 DEPOT SPLIT PENDING AWARD', '#FAF8F4', '#5A554C', '#999180', 0.96);
+  } else if (t < 52.15) {
+    if (t < 44.0) {
+      drawPillTag(540, 404, 'APSRTC 3-COLOR FLEET SYSTEM', '#1E2B3E', '#F8FAFC', '#F59E0B', 1);
+    } else if (t < 46.4) {
+      drawPillTag(540, 404, 'RED · LONG-ROUTE SUPER LUXURY', '#DC2626', '#FFFFFF', '#991B1B', 1);
+    } else if (t < 47.9) {
+      drawPillTag(540, 404, 'GREEN · CITY & LOCAL PALLEVELUGU', '#16803C', '#FFFFFF', '#14532D', 1);
+    } else {
+      drawPillTag(540, 404, 'BLUE · INTER-CITY AC EXPRESS', '#1D4ED8', '#FFFFFF', '#1E3A8A', 1);
+    }
+  } else if (t < 68.91) {
+    if (t < 59.45) {
+      drawPillTag(540, 404, 'X-RAY: FLOOR LFP BATTERY · 160-180 KM', '#0F172A', '#34D399', '#10B981', 1);
+      drawPillTag(540, 1185, 'THERMALLY SAFE LFP CHEMISTRY · ZERO EXHAUST', '#DCFCE7', '#14532D', '#16A34A', 1);
+    } else if (t < 67.25) {
+      drawPillTag(540, 404, 'TIRUMALA GHAT: REGEN BRAKING RECHARGE', '#0F172A', '#FBBF24', '#F59E0B', 1);
+      drawPillTag(540, 1185, 'DOWNHILL KINETIC ENERGY -> LFP BATTERY', '#FEF3C7', '#92400E', '#D97706', 1);
+    } else {
+      drawPillTag(540, 404, 'DEPOT DC FAST CHARGER · 1.5 - 4 HRS FULL', '#0F172A', '#38BDF8', '#0284C7', 1);
+    }
+  } else {
+    if (t < 75.5) {
+      drawPillTag(540, 404, 'BUS COST ~₹2 CR  |  GCC MODEL ~₹50/KM', '#1E2B3E', '#FBBF24', '#F59E0B', 1);
+    } else if (t < 81.2) {
+      drawPillTag(540, 390, '1,050 BUSES: HYDRAULIC WHEELCHAIR LIFT', '#1D4ED8', '#FFFFFF', '#1E3A8A', 1);
+      drawPillTag(540, 452, 'SILENT AC CABIN · ZERO ENGINE HEAT', '#DCFCE7', '#14532D', '#16A34A', 1);
+    } else {
+      drawPillTag(540, 404, 'AP GREEN FLEET MISSION · BY DEC 2027', '#1E2B3E', '#34D399', '#10B981', 1);
+    }
+  }
+}
+
+function drawLowerMetricStrip(t) {
+  // Lives cleanly at y = 1480..1605 (well below subtitles ~1430 and above InfoCard 1665)
+  const x = 44, y = 1488, w = 992, h = 112;
+  drawShadowCard(ctx, x, y, w, h, 18, PAL.cardBg, 0.96);
+  ctx.save();
+  ctx.strokeStyle = 'rgba(153, 145, 128, 0.35)';
+  ctx.lineWidth = 1.5;
+  drawRoundRect(ctx, x, y, w, h, 18);
+  ctx.stroke();
+
+  if (t < 41.75) {
+    // 3-Part Fleet Breakdown Bar
+    const cols = [
+      { title: '1,050 SANCTIONED', sub: '11 Cities + Tirumala', pct: 0.35, col: '#D91E2A' },
+      { title: '1,450 EV TENDER', sub: '29 APSRTC Depots', pct: 0.483, col: '#16803C' },
+      { title: '500 AC CNG', sub: 'Godavari Pushkarams', pct: 0.167, col: '#0F766E' }
+    ];
+    let cx = x + 28;
+    const bw = w - 56;
+    for (let i = 0; i < cols.length; i++) {
+      const segW = bw * cols[i].pct - (i < 2 ? 8 : 0);
+      ctx.fillStyle = cols[i].col;
+      drawRoundRect(ctx, cx, y + 20, segW, 18, 9);
+      ctx.fill();
+
+      ctx.fillStyle = PAL.ink;
+      ctx.font = `800 20px ${FONT_LAT}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(cols[i].title, cx, y + 48);
+
+      ctx.fillStyle = PAL.muted;
+      ctx.font = `600 17px ${FONT_LAT}`;
+      ctx.fillText(cols[i].sub, cx, y + 76);
+
+      cx += bw * cols[i].pct;
+    }
+  } else {
+    // Engineering & Economics Pillars Strip
+    const specs = [
+      { k: 'LFP RANGE', v: '160-180 km', col: '#16803C', active: t >= 52.1 && t < 59.5 },
+      { k: 'FAST CHARGE', v: '1.5 - 4 hrs', col: '#0284C7', active: t >= 59.5 && t < 68.9 },
+      { k: 'GCC OPEX', v: '~₹50 / km', col: '#D97706', active: t >= 68.9 && t < 75.5 },
+      { k: 'ACCESSIBILITY', v: '1,050 Lifts', col: '#1D4ED8', active: t >= 75.5 }
+    ];
+    const cw = (w - 40) / 4;
+    specs.forEach((s, i) => {
+      const sx = x + 20 + i * cw;
+      if (s.active) {
+        ctx.fillStyle = 'rgba(30, 43, 62, 0.08)';
+        drawRoundRect(ctx, sx + 4, y + 12, cw - 8, h - 24, 12);
+        ctx.fill();
+      }
+      ctx.fillStyle = s.col;
+      ctx.font = `800 17px ${FONT_LAT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText(s.k, sx + cw / 2, y + 24);
+
+      ctx.fillStyle = PAL.ink;
+      ctx.font = `800 28px ${FONT_LAT}`;
+      ctx.fillText(s.v, sx + cw / 2, y + 54);
+    });
+  }
+  ctx.restore();
+}
+
+function getHUDAndCard(t) {
+  if (t < 6.87) {
+    return {
+      hudTe: 'ఏపీ గ్రీన్ ఫ్లీట్ 2027',
+      hudEn: 'TARGET BY DEC 2027',
+      chars: ['3', '0', '0', '0'],
+      suffix: 'BUSES',
+      hudSub: 'AC Electric + AC CNG Fleet Transition',
+      title: '3,000 Eco-Friendly Buses',
+      subTe: 'డీజిల్ ఆర్టీసీ బస్సుల స్థానంలో కొత్త ఏసీ ఫ్లీట్',
+      subEn: 'APSRTC 2027 Electric + CNG Modernization',
+      accent: PAL.crimson
+    };
+  } else if (t < 13.73) {
+    return {
+      hudTe: 'తొలి విడత మంజూరు',
+      hudEn: 'SANCTIONED STAGE 1',
+      chars: ['1', '0', '5', '0'],
+      suffix: 'READY',
+      hudSub: 'PM e-Bus Sewa + Tirumala Special',
+      title: '1,050 Sanctioned First!',
+      subTe: 'జిల్లా, నగర వారీ కేటాయింపులు & లోపలి ఇంజనీరింగ్',
+      subEn: 'City split & underfloor EV tech inside',
+      accent: PAL.amber
+    };
+  } else if (t < 23.33) {
+    return {
+      hudTe: 'మేజర్ సిటీస్ (100x4)',
+      hudEn: 'TIER-1 HUB ALLOCATION',
+      chars: ['0', '4', '0', '0'],
+      suffix: 'CITIES',
+      hudSub: 'Vizag 100 · Vijayawada 100 · Guntur 100 · Nellore 100',
+      title: '4 Big Cities: 100 Each',
+      subTe: 'విశాఖ, విజయవాడ, గుంటూరు, నెల్లూరుకు 100 చొప్పున',
+      subEn: '400 AC e-buses across 4 Tier-1 urban hubs',
+      accent: PAL.crimson
+    };
+  } else if (t < 31.30) {
+    return {
+      hudTe: 'మిగిలిన 7 నగరాలు (50x7)',
+      hudEn: 'TIER-2 CITY ALLOCATION',
+      chars: ['0', '3', '5', '0'],
+      suffix: 'SEVEN',
+      hudSub: 'AMT · KKD · RJY · KNL · KDP · ATP · TPT (50 ea)',
+      title: '7 Cities: 50 Each (350)',
+      subTe: 'అమరావతి, కాకినాడ, రాజమండ్రి, సీమ & తిరుపతి సిటీ',
+      subEn: '750 total city e-buses across 11 AP cities',
+      accent: '#2563EB'
+    };
+  } else if (t < 33.34) {
+    return {
+      hudTe: 'తిరుమల ఘాట్ స్పెషల్',
+      hudEn: 'TIRUMALA-TIRUPATI HILL',
+      chars: ['0', '3', '0', '0'],
+      suffix: 'GHAT',
+      hudSub: 'High-torque e-buses dedicated for pilgrim ghat',
+      title: 'Tirumala Ghat: 300 EVs',
+      subTe: 'కొండ రోడ్ల కోసం 300 ప్రత్యేక హై-టార్క్ ఈ-బస్సులు',
+      subEn: 'Regenerative hill descent ready (PM e-Bus)',
+      accent: PAL.amber
+    };
+  } else if (t < 41.75) {
+    return {
+      hudTe: 'టెండర్లు & పుష్కరాలు',
+      hudEn: 'REMAINING 1,950 PIPELINE',
+      chars: ['1', '9', '5', '0'],
+      suffix: 'NEXT',
+      hudSub: '1,450 (29 Depots Tender) + 500 AC CNG (Pushkarams)',
+      title: '29 Depots & Godavari CNG',
+      subTe: '29 డిపోలకు 1,450 EV టెండర్లు + 500 AC CNG',
+      subEn: 'District-wise 1,450 depot list pending award',
+      accent: PAL.teal
+    };
+  } else if (t < 52.15) {
+    return {
+      hudTe: 'ఆర్టీసీ కలర్ కోడింగ్',
+      hudEn: 'SERVICE COLOR CODE',
+      chars: ['R', 'G', 'B', '3'],
+      suffix: 'MODES',
+      hudSub: 'Red: Super Luxury · Green: City · Blue: AC Express',
+      title: 'Red, Green & Blue Codes',
+      subTe: 'బస్సు రంగును బట్టి సర్వీస్ రకం గుర్తించవచ్చు',
+      subEn: 'Long-route, City Local & Inter-city AC Express',
+      accent: PAL.navy
+    };
+  } else if (t < 68.91) {
+    const isRegen = t >= 59.5 && t < 67.25;
+    return {
+      hudTe: isRegen ? 'రీజనరేటివ్ బ్రేకింగ్' : 'LFP బ్యాటరీ & ఛార్జింగ్',
+      hudEn: isRegen ? 'TIRUMALA GHAT REGEN' : 'UNDERFLOOR LFP PACK',
+      chars: ['0', '1', '8', '0'],
+      suffix: 'KM',
+      hudSub: isRegen ? 'Downhill kinetic energy recharges LFP cells' : 'Fast DC depot charge in 1.5 - 4 hours',
+      title: isRegen ? 'Ghat Regen Recharges EV' : '160-180 km Single Charge',
+      subTe: isRegen ? 'కొండ దిగేటప్పుడు బ్యాటరీ ఆటోమేటిక్ ఛార్జింగ్' : 'LFP బ్యాటరీతో 160-180 కి.మీ. రేంజ్, ఫాస్ట్ ఛార్జ్',
+      subEn: '1.5-4 hr DC fast charging at APSRTC depots',
+      accent: PAL.green
+    };
+  } else {
+    const isCta = t >= 80.5;
+    return {
+      hudTe: isCta ? 'మీ రూట్ ఏంటి?' : 'జీసీసీ & వీల్ చెయిర్',
+      hudEn: isCta ? 'COMMENT YOUR ROUTE' : 'UNIT ECONOMICS & ACCESS',
+      chars: ['₹', '0', '5', '0'],
+      suffix: '/ KM',
+      hudSub: isCta ? 'Tag a regular RTC commuter in comments!' : '~₹2 Cr bus cost · 1,050 wheelchair lifts',
+      title: isCta ? 'Comment District & Route!' : 'GCC Cost ~₹50/km + Lifts',
+      subTe: isCta ? 'మీ జిల్లాలో ఏ రూట్‌లో ఈ-బస్సు కావాలో రాయండి!' : 'సైలెంట్ AC రైడ్ + 1,050 బస్సుల్లో వీల్ చెయిర్ లిఫ్ట్',
+      subEn: 'Zero tailpipe smoke · Follow @dotwhyfolio',
+      accent: isCta ? PAL.crimson : '#2563EB'
+    };
+  }
+}
+
+window.render = function (t) {
+  t = clamp(t, 0, DUR);
+
+  // 1. Background parchment
+  drawBackground(t);
+
+  // 2. Render 3D Bus / AP Map onto WebGL canvas & composite over parchment
+  window.EBus3D.render(t);
+  ctx.drawImage(glCanvas, 0, 0, W, H);
+
+  // 3. Beat-driven 2D overlays & map pins (strictly inside y=346..1240)
+  drawActiveStageCallouts(t);
+
+  // 4. Lower metric breakdown strip (y=1488..1600)
+  drawLowerMetricStrip(t);
+
+  // 5. Chrome: Brand Badge, SplitFlapHUD, Speaking Avatar
+  UI.drawBrandBadge(ctx, 'AP EV 2027');
+  const st = getHUDAndCard(t);
+  UI.drawSplitFlapHUD(ctx, st.hudTe, st.hudEn, st.chars, st.suffix, st.hudSub, 1);
+
+  if (window.DotWhyAvatar) {
+    window.DotWhyAvatar.draw(ctx, 976, 140, 56, t, getSpeechAmp(t), {
+      label: 'EXPLAINER',
+      accent: st.accent
+    });
+  }
+
+  // 6. Subtitle Pill (y=1365) & InfoCard (y=1665..1839)
+  UI.drawSubtitlePill(ctx, t, window.CUES);
+  UI.drawInfoCard(ctx, 44, 1665, 992, st.title, st.subTe, st.subEn, st.accent, 1);
+};
+
+// Warm up fonts & initial frame 0
+window.renderAt = window.render;
+document.fonts.ready.then(() => {
+  window.render(0);
+  window.READY = true;
+});
+</script>
+</body>
+</html>

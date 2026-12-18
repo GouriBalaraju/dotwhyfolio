@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>DotWhyFolio | Reel 5 Finale — GPS Without Network (Atomic Clocks & Relativity)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #071224;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  .stage { position: relative; width: 100%; height: 100%; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/",
+    "lemo/lib": "/core/lib.js"
+  }
+}
+</script>
+</head>
+<body>
+<div class="stage">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <canvas id="hud" width="1080" height="1920"></canvas>
+</div>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./assets/curio_ui.js"></script>
+<script src="./assets/cues.js"></script>
+<script type="module">
+import { clamp, lerp, seg, ss } from 'lemo/lib';
+import { initGPSWorld } from './assets/gps_3d.js';
+
+const UI = window.CurioUI;
+const {
+  W, H, PAL, FONT_TE, FONT_LAT,
+  evalCam, makeProjector, drawMap,
+  drawRoundRect, drawShadowCard, drawSplitFlapHUD,
+  drawInfoCard, drawSubtitlePill, drawBrandBadge
+} = UI;
+
+// Audio = 154.92s + ~1.08s outro settle
+window.DUR = 156.0;
+
+window.PAUSES = [
+  [10.05, 10.62],
+  [18.95, 19.53],
+  [33.45, 34.00],
+  [64.60, 65.12],
+  [89.20, 89.74],
+  [126.00, 126.52],
+];
+
+window.EV = [
+  { t: 0.25,   type: 'flip' },   // Hook: Airplane Mode Mystery
+  { t: 3.10,   type: 'ding' },   // Forest GPS Lock
+  { t: 10.70,  type: 'whoosh' }, // Last Part Subsea Callback -> GPS Difference
+  { t: 19.60,  type: 'whoosh' }, // 3D 20,200 km Orbital Reveal
+  { t: 34.10,  type: 'flip' },   // Secret = Time!
+  { t: 41.70,  type: 'ding' },   // Atomic Clock Zoom
+  { t: 57.10,  type: 'thump' },  // 1 ns = 30 cm Error
+  { t: 65.25,  type: 'whoosh' }, // Why Minimum 4 Satellites?
+  { t: 70.40,  type: 'tick' },   // Sat 1-3 3D Lock
+  { t: 81.60,  type: 'flip' },   // Sat 4 Clock Offset Fix
+  { t: 89.90,  type: 'whoosh' }, // Einstein Relativity Twist
+  { t: 94.70,  type: 'tick' },   // -7 us Speed Slower
+  { t: 103.80, type: 'tick' },   // +45 us Gravity Faster
+  { t: 112.60, type: 'ding' },   // +38 us Net Ahead
+  { t: 118.30, type: 'thump' },  // 11 km/day Drift!
+  { t: 126.60, type: 'whoosh' }, // 5-Part Series Recap Strip
+  { t: 145.60, type: 'ding' },   // Clean Save & Follow CTA
+];
+
+// Remocn-style spring ease helper (snappy overshoot settling cleanly to 1)
+function spring(x) {
+  const u = clamp(x, 0, 1);
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  return 1 - Math.exp(-7.5 * u) * Math.cos(10.5 * u);
+}
+
+const CAM_KEYS = [
+  { t: 0.0,   lon: 79.2, lat: 16.5, spanLon: 32.0 },
+  { t: 3.5,   lon: 78.85, lat: 16.05, spanLon: 13.5 },
+  { t: 10.4,  lon: 78.85, lat: 16.05, spanLon: 13.5 },
+  { t: 19.5,  lon: 76.0, lat: 17.0, spanLon: 52.0 },
+  { t: 156.0, lon: 76.0, lat: 17.0, spanLon: 52.0 },
+];
+
+const PT_FOREST = [78.85, 16.05]; // Nallamala forest point in India
+
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const hud = hudCanvas.getContext('2d');
+const world = initGPSWorld(glCanvas);
+
+function drawCellTower(ctx, x, y, alpha) {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = PAL.ink;
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x - 18, y + 48); ctx.lineTo(x, y); ctx.lineTo(x + 18, y + 48);
+  ctx.moveTo(x - 12, y + 28); ctx.lineTo(x + 12, y + 28);
+  ctx.moveTo(x - 7, y + 14); ctx.lineTo(x + 7, y + 14);
+  ctx.stroke();
+
+  // Red crossed-out X over signal
+  ctx.fillStyle = PAL.crimson;
+  ctx.beginPath(); ctx.arc(x, y - 4, 16, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = PAL.white; ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(x - 6, y - 10); ctx.lineTo(x + 6, y + 2);
+  ctx.moveTo(x + 6, y - 10); ctx.lineTo(x - 6, y + 2);
+  ctx.stroke();
+
+  ctx.fillStyle = PAL.crimson;
+  ctx.font = `800 16px ${FONT_LAT}`;
+  ctx.textAlign = 'center';
+  ctx.fillText('NO SIGNAL', x, y + 70);
+  ctx.restore();
+}
+
+function drawPinTag(ctx, x, y, titleTe, subEn, color, alpha) {
+  if (alpha <= 0.02) return;
+  const py = clamp(y, 360, 1220);
+  const px = clamp(x, 195, W - 195);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Beacon dot + leader
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.arc(px, py, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2.5; ctx.stroke();
+
+  ctx.font = `700 22px ${FONT_TE}`;
+  const wTe = ctx.measureText(titleTe).width;
+  ctx.font = `700 15px ${FONT_LAT}`;
+  const wEn = ctx.measureText(subEn).width;
+  const bw = clamp(Math.max(wTe, wEn) + 40, 210, 420);
+  const bx = clamp(px - bw / 2, 44, W - bw - 44);
+  const by = py > 520 ? py - 92 : py + 18;
+
+  drawRoundRect(ctx, bx, by, bw, 70, 16);
+  ctx.fillStyle = 'rgba(10, 22, 40, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 22px ${FONT_TE}`;
+  ctx.fillText(titleTe, bx + bw / 2, by + 33);
+
+  ctx.fillStyle = color;
+  ctx.font = `800 14px ${FONT_LAT}`;
+  ctx.fillText(subEn, bx + bw / 2, by + 56);
+  ctx.restore();
+}
+
+function drawPhoneHookWidget(ctx, t, alpha) {
+  if (alpha <= 0.01) return;
+  const sc = spring(seg(t, 0.35, 1.4));
+  const pw = 420, ph = 390;
+  const cx = W / 2, cy = 590;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(cx, cy);
+  ctx.scale(0.86 + 0.14 * sc, 0.86 + 0.14 * sc);
+
+  // Dark sleek phone card frame
+  drawShadowCard(ctx, -pw / 2, -ph / 2, pw, ph, 34, 'rgba(13, 25, 46, 0.94)', 1);
+  drawRoundRect(ctx, -pw / 2, -ph / 2, pw, ph, 34);
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Airplane mode pill
+  drawRoundRect(ctx, -pw / 2 + 28, -ph / 2 + 28, pw - 56, 54, 16);
+  ctx.fillStyle = 'rgba(245, 158, 11, 0.20)';
+  ctx.fill();
+  ctx.strokeStyle = '#F59E0B';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FBBF24';
+  ctx.font = `800 21px ${FONT_LAT}`;
+  ctx.fillText('AIRPLANE MODE: ON  |  NO DATA', 0, -ph / 2 + 62);
+
+  // Inner forest map snippet + pulsing GPS dot
+  drawRoundRect(ctx, -pw / 2 + 28, -ph / 2 + 102, pw - 56, 188, 20);
+  ctx.fillStyle = '#0F332B';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Contours inside phone map
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.20)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.ellipse(0, 6, 120, 64, -0.2, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(0, 6, 72, 38, -0.2, 0, Math.PI * 2); ctx.stroke();
+
+  // Pulsing Live Blue GPS Location Pin
+  const pulse = (t * 1.4) % 1;
+  ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - pulse) * 0.85})`;
+  ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(0, 6, 18 + pulse * 44, 0, Math.PI * 2); ctx.stroke();
+
+  ctx.fillStyle = '#38BDF8';
+  ctx.beginPath(); ctx.arc(0, 6, 14, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  ctx.fillStyle = '#E0F2FE';
+  ctx.font = `800 20px ${FONT_LAT}`;
+  ctx.fillText('GPS SIGNAL LOCKED', 0, -ph / 2 + 332);
+  ctx.fillStyle = '#34D399';
+  ctx.font = `700 22px ${FONT_TE}`;
+  ctx.fillText('సిగ్నల్ లేకున్నా లైవ్ లోకేషన్ ✓', 0, -ph / 2 + 365);
+
+  ctx.restore();
+}
+
+function drawCompareSplit(ctx, t, alpha) {
+  if (alpha <= 0.01) return;
+  const sL = spring(seg(t, 10.7, 11.7));
+  const sR = spring(seg(t, 15.8, 16.9));
+  const topY = 390;
+  const cardW = 468, cardH = 490;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Left: Episode 4 Internet (Subsea Fiber)
+  ctx.save();
+  ctx.translate(48 + cardW / 2, topY + cardH / 2);
+  ctx.scale(0.9 + 0.1 * sL, 0.9 + 0.1 * sL);
+  drawShadowCard(ctx, -cardW / 2, -cardH / 2, cardW, cardH, 28, 'rgba(13, 25, 46, 0.94)', 1);
+  drawRoundRect(ctx, -cardW / 2, -cardH / 2, cardW, cardH, 28);
+  ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 3; ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FBBF24';
+  ctx.font = `800 18px ${FONT_LAT}`;
+  ctx.fillText('EPISODE 4 · INTERNET', 0, -cardH / 2 + 48);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 32px ${FONT_TE}`;
+  ctx.fillText('సముద్రపు ఫైబర్', 0, -cardH / 2 + 106);
+
+  // Bidirectional icon bar
+  drawRoundRect(ctx, -170, -52, 340, 128, 20);
+  ctx.fillStyle = 'rgba(245, 158, 11, 0.14)'; ctx.fill();
+  ctx.fillStyle = '#FDE68A';
+  ctx.font = `800 26px ${FONT_LAT}`;
+  ctx.fillText('2-WAY DATA', 0, -2);
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = `600 20px ${FONT_LAT}`;
+  ctx.fillText('600+ Subsea Cables', 0, 38);
+
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = `700 22px ${FONT_TE}`;
+  ctx.fillText('టవర్ / వైఫై ఉంటేనే వస్తుంది', 0, cardH / 2 - 48);
+  ctx.restore();
+
+  // Right: Episode 5 GPS (20,200 km Passive Radio)
+  ctx.save();
+  ctx.globalAlpha = alpha * clamp(seg(t, 15.6, 16.5), 0.25, 1);
+  ctx.translate(W - 48 - cardW / 2, topY + cardH / 2);
+  ctx.scale(0.9 + 0.1 * sR, 0.9 + 0.1 * sR);
+  drawShadowCard(ctx, -cardW / 2, -cardH / 2, cardW, cardH, 28, 'rgba(9, 28, 52, 0.96)', 1);
+  drawRoundRect(ctx, -cardW / 2, -cardH / 2, cardW, cardH, 28);
+  ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = 3.5; ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#38BDF8';
+  ctx.font = `800 18px ${FONT_LAT}`;
+  ctx.fillText('EPISODE 5 · GPS SYSTEM', 0, -cardH / 2 + 48);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 32px ${FONT_TE}`;
+  ctx.fillText('స్పేస్ రేడియో లిజనర్', 0, -cardH / 2 + 106);
+
+  drawRoundRect(ctx, -170, -52, 340, 128, 20);
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.16)'; ctx.fill();
+  ctx.fillStyle = '#7DD3FC';
+  ctx.font = `800 26px ${FONT_LAT}`;
+  ctx.fillText('1-WAY PASSIVE', 0, -2);
+  ctx.fillStyle = '#E0F2FE';
+  ctx.font = `600 20px ${FONT_LAT}`;
+  ctx.fillText('20,200 km Space Broadcast', 0, 38);
+
+  ctx.fillStyle = '#34D399';
+  ctx.font = `700 22px ${FONT_TE}`;
+  ctx.fillText('జీరో అప్‌లోడ్ · కేవలం రిసీవ్!', 0, cardH / 2 - 48);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawOrbitTelemetryBar(ctx, t, alpha) {
+  if (alpha <= 0.01) return;
+  const s = spring(seg(t, 20.5, 22.0));
+  const y = 1125;
+  ctx.save();
+  ctx.globalAlpha = alpha * s;
+  const items = [
+    { label: 'ORBIT ALTITUDE', val: '20,200 KM', col: '#38BDF8' },
+    { label: 'ACTIVE CONSTELLATION', val: '31 SATS', col: '#F59E0B' },
+    { label: 'PHONE UPLOAD', val: '0 BYTES', col: '#34D399' },
+  ];
+  const bw = 312, gap = 22;
+  const startX = (W - (bw * 3 + gap * 2)) / 2;
+  items.forEach((it, idx) => {
+    const x = startX + idx * (bw + gap);
+    drawShadowCard(ctx, x, y, bw, 114, 20, 'rgba(10, 22, 40, 0.90)', 1);
+    drawRoundRect(ctx, x, y, bw, 114, 20);
+    ctx.strokeStyle = it.col; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = `700 15px ${FONT_LAT}`;
+    ctx.fillText(it.label, x + bw / 2, y + 40);
+    ctx.fillStyle = it.col;
+    ctx.font = `900 32px ${FONT_LAT}`;
+    ctx.fillText(it.val, x + bw / 2, y + 86);
+  });
+  ctx.restore();
+}
+
+function drawAtomicClockDashboard(ctx, t, alpha) {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Part A: 34..56.8s Distance = c * dt & Atomic Clock readout
+  const fadeA = ss(seg(t, 34.2, 35.5)) * (1 - ss(seg(t, 56.5, 57.5)));
+  if (fadeA > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = alpha * fadeA;
+    const bx = 54, by = 860, bw = W - 108, bh = 370;
+    drawShadowCard(ctx, bx, by, bw, bh, 28, 'rgba(10, 22, 40, 0.92)', 1);
+    drawRoundRect(ctx, bx, by, bw, bh, 28);
+    ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = 3; ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#38BDF8';
+    ctx.font = `800 20px ${FONT_LAT}`;
+    ctx.fillText('ATOMIC CLOCK SPEED-OF-LIGHT RANGING', W / 2, by + 54);
+
+    // Equation Box
+    drawRoundRect(ctx, bx + 44, by + 84, bw - 88, 120, 20);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.14)'; ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `900 50px ${FONT_LAT}`;
+    ctx.fillText('Distance  =  c  ×  Δt', W / 2, by + 160);
+
+    // Sub-stats
+    const subProg = ss(seg(t, 41.5, 44.0));
+    ctx.fillStyle = '#FBBF24';
+    ctx.font = `800 24px ${FONT_TE}`;
+    ctx.fillText('శాటిలైట్ లోపల నానోసెకండ్ అటామిక్ క్లాక్ (Cesium / Rubidium)', W / 2, by + 260);
+
+    // Animated nanosecond counter tick
+    const nsTick = Math.floor((t * 1000) % 999).toString().padStart(3, '0');
+    ctx.fillStyle = `rgba(52, 211, 153, ${0.4 + 0.6 * subProg})`;
+    ctx.font = `800 26px ${FONT_LAT}`;
+    ctx.fillText(`LIGHT SPEED c = 299,792 km/s  ·  Δt = 0.067,38${nsTick} s`, W / 2, by + 318);
+    ctx.restore();
+  }
+
+  // Part B: 56.8..65.0s -> 1 Nanosecond = 30 cm visual ruler!
+  const fadeB = ss(seg(t, 56.7, 57.8));
+  if (fadeB > 0.01) {
+    const s = spring(seg(t, 57.0, 58.6));
+    ctx.save();
+    ctx.globalAlpha = alpha * fadeB;
+    const bx = 54, by = 850, bw = W - 108, bh = 385;
+    drawShadowCard(ctx, bx, by, bw, bh, 28, 'rgba(30, 14, 24, 0.94)', 1);
+    drawRoundRect(ctx, bx, by, bw, bh, 28);
+    ctx.strokeStyle = '#F43F5E'; ctx.lineWidth = 3.5; ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FDA4AF';
+    ctx.font = `800 20px ${FONT_LAT}`;
+    ctx.fillText('EXTREME TIMING SENSITIVITY', W / 2, by + 54);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `900 54px ${FONT_LAT}`;
+    ctx.fillText('1 ns  Error  =  30 cm', W / 2, by + 132);
+
+    ctx.fillStyle = '#FECDD3';
+    ctx.font = `700 26px ${FONT_TE}`;
+    ctx.fillText('ఒక్క నానోసెకండ్ తేడా వస్తే -> 30 సెం.మీ తప్పు!', W / 2, by + 188);
+
+    // Visual expanding 30 cm ruler bar
+    const rx = bx + 84, ry = by + 238, rw = bw - 168;
+    drawRoundRect(ctx, rx, ry, rw, 54, 14);
+    ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fill();
+    drawRoundRect(ctx, rx, ry, rw * clamp(s, 0.05, 1), 54, 14);
+    ctx.fillStyle = '#F43F5E'; ctx.fill();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 22px ${FONT_LAT}`;
+    ctx.fillText(`c × 10⁻⁹ s  ≈  0.30 meters (30 cm) off target`, W / 2, by + 340);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function drawFourSatMatrix(ctx, t, alpha) {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Compact animated 4-tile grid in lower half (y = 835..1240), leaving Earth + 4 beams crisp above!
+  const cards = [
+    { unlock: 67.2, num: 'SAT 1', title: '1st Sphere', sub: 'దూరం సర్కిల్', col: '#38BDF8' },
+    { unlock: 70.8, num: 'SAT 2', title: '2nd Cross', sub: '2 పాయింట్స్', col: '#F59E0B' },
+    { unlock: 74.2, num: 'SAT 3', title: 'Lat · Lon · Alt', sub: '3D స్పాట్ లాక్', col: '#10B981' },
+    { unlock: 81.2, num: 'SAT 4', title: 'Clock Offset Fix', sub: 'క్వార్ట్జ్ ఎర్రర్ ఫిక్స్!', col: '#F43F5E' },
+  ];
+
+  const cols = 2, gap = 22;
+  const cw = (W - 108 - gap) / 2, ch = 186;
+  const startX = 54, startY = 840;
+
+  cards.forEach((c, idx) => {
+    const colIdx = idx % cols;
+    const rowIdx = Math.floor(idx / cols);
+    const x = startX + colIdx * (cw + gap);
+    const y = startY + rowIdx * (ch + gap);
+    const u = ss(seg(t, c.unlock - 0.6, c.unlock + 0.6));
+    const pop = spring(seg(t, c.unlock - 0.4, c.unlock + 0.8));
+
+    ctx.save();
+    ctx.globalAlpha = alpha * (0.28 + 0.72 * u);
+    ctx.translate(x + cw / 2, y + ch / 2);
+    ctx.scale(0.94 + 0.06 * pop, 0.94 + 0.06 * pop);
+
+    drawShadowCard(ctx, -cw / 2, -ch / 2, cw, ch, 24, u > 0.5 ? 'rgba(11, 25, 45, 0.95)' : 'rgba(11, 25, 45, 0.65)', 1);
+    drawRoundRect(ctx, -cw / 2, -ch / 2, cw, ch, 24);
+    ctx.strokeStyle = u > 0.5 ? c.col : 'rgba(148,163,184,0.35)';
+    ctx.lineWidth = u > 0.5 ? 3.5 : 2;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = c.col;
+    ctx.font = `900 22px ${FONT_LAT}`;
+    ctx.fillText(c.num, 0, -ch / 2 + 46);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 30px ${FONT_LAT}`;
+    ctx.fillText(c.title, 0, -ch / 2 + 98);
+
+    ctx.fillStyle = u > 0.5 ? '#E2E8F0' : '#94A3B8';
+    ctx.font = `700 22px ${FONT_TE}`;
+    ctx.fillText(c.sub, 0, -ch / 2 + 148);
+    ctx.restore();
+  });
+
+  ctx.restore();
+}
+
+function drawRelativityDashboard(ctx, t, alpha) {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  const bx = 54, by = 770, bw = W - 108, bh = 475;
+  drawShadowCard(ctx, bx, by, bw, bh, 28, 'rgba(10, 20, 38, 0.94)', 1);
+  drawRoundRect(ctx, bx, by, bw, bh, 28);
+  ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 3; ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FBBF24';
+  ctx.font = `800 20px ${FONT_LAT}`;
+  ctx.fillText('EINSTEIN RELATIVITY CLOCK OFFSET', W / 2, by + 48);
+
+  // Two side-by-side relativity pills
+  const p1 = ss(seg(t, 94.0, 96.0));
+  const p2 = ss(seg(t, 103.5, 105.5));
+  const p3 = ss(seg(t, 112.2, 114.2));
+  const p4 = ss(seg(t, 118.0, 120.2));
+
+  const pw = (bw - 96) / 2;
+  // Special Relativity Card
+  ctx.save();
+  ctx.globalAlpha = alpha * (0.22 + 0.78 * p1);
+  drawRoundRect(ctx, bx + 32, by + 74, pw, 148, 20);
+  ctx.fillStyle = 'rgba(244, 63, 94, 0.16)'; ctx.fill();
+  ctx.strokeStyle = '#F43F5E'; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.fillStyle = '#FDA4AF'; ctx.font = `800 17px ${FONT_LAT}`;
+  ctx.fillText('SPEED · 14,000 km/h', bx + 32 + pw / 2, by + 110);
+  ctx.fillStyle = '#FFFFFF'; ctx.font = `900 40px ${FONT_LAT}`;
+  ctx.fillText('−7 µs / day', bx + 32 + pw / 2, by + 162);
+  ctx.fillStyle = '#FECDD3'; ctx.font = `700 20px ${FONT_TE}`;
+  ctx.fillText('గడియారం స్లో', bx + 32 + pw / 2, by + 200);
+  ctx.restore();
+
+  // General Relativity Card
+  ctx.save();
+  ctx.globalAlpha = alpha * (0.22 + 0.78 * p2);
+  drawRoundRect(ctx, bx + bw - 32 - pw, by + 74, pw, 148, 20);
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.16)'; ctx.fill();
+  ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.fillStyle = '#7DD3FC'; ctx.font = `800 17px ${FONT_LAT}`;
+  ctx.fillText('WEAKER GRAVITY (MEO)', bx + bw - 32 - pw / 2, by + 110);
+  ctx.fillStyle = '#FFFFFF'; ctx.font = `900 40px ${FONT_LAT}`;
+  ctx.fillText('+45 µs / day', bx + bw - 32 - pw / 2, by + 162);
+  ctx.fillStyle = '#BAE6FD'; ctx.font = `700 20px ${FONT_TE}`;
+  ctx.fillText('గడియారం ఫాస్ట్', bx + bw - 32 - pw / 2, by + 200);
+  ctx.restore();
+
+  // Net Drift + Unfixed 11 km Result
+  ctx.save();
+  ctx.globalAlpha = alpha * (0.2 + 0.8 * p3);
+  drawRoundRect(ctx, bx + 32, by + 244, bw - 64, 92, 18);
+  ctx.fillStyle = 'rgba(16, 185, 129, 0.16)'; ctx.fill();
+  ctx.strokeStyle = '#10B981'; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.fillStyle = '#6EE7B7'; ctx.font = `800 28px ${FONT_LAT}`;
+  ctx.fillText('+45 µs  −  7 µs  =  +38 µs / day AHEAD', W / 2, by + 300);
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha = alpha * (0.2 + 0.8 * p4);
+  drawRoundRect(ctx, bx + 32, by + 356, bw - 64, 94, 18);
+  ctx.fillStyle = 'rgba(225, 29, 72, 0.28)'; ctx.fill();
+  ctx.strokeStyle = '#FB7185'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.fillStyle = '#FFFFFF'; ctx.font = `900 32px ${FONT_LAT}`;
+  ctx.fillText('UNFIXED ERROR  =  11 KM / DAY DRIFT!', W / 2, by + 402);
+  ctx.fillStyle = '#FECDD3'; ctx.font = `700 21px ${FONT_TE}`;
+  ctx.fillText('సైంటిస్టులు సరిచేయడం వల్లే ఖచ్చితమైన లోకేషన్!', W / 2, by + 436);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawSeriesFinaleStrip(ctx, t, alpha) {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  const episodes = [
+    { tAt: 126.6, badge: 'PART 1', te: 'అస్సాం చాయ్ టైమ్', en: 'Chaibagaan +1 Hr', col: '#10B981' },
+    { tAt: 128.4, badge: 'PART 2', te: 'ఇండియా IST +5:30', en: '82.5°E Mirzapur Meridian', col: '#F59E0B' },
+    { tAt: 129.8, badge: 'PART 3', te: 'నేపాల్ +5:45 టైమ్', en: 'Mt. Gaurishankar +15 min', col: '#8B5CF6' },
+    { tAt: 131.5, badge: 'PART 4', te: 'సముద్రపు ఇంటర్నెట్', en: '600+ Subsea Fiber Cables', col: '#0EA5E9' },
+    { tAt: 134.5, badge: 'PART 5', te: 'GPS అటామిక్ క్లాక్స్', en: '4 Sats · Relativity +38 µs', col: '#F43F5E' },
+  ];
+
+  const bx = 68, bw = W - 136, rowH = 122, gap = 18;
+  const startY = 390;
+
+  episodes.forEach((ep, idx) => {
+    const u = ss(seg(t, ep.tAt - 0.3, ep.tAt + 0.9));
+    const pop = spring(seg(t, ep.tAt - 0.2, ep.tAt + 0.9));
+    const y = startY + idx * (rowH + gap);
+
+    ctx.save();
+    ctx.globalAlpha = alpha * (0.25 + 0.75 * u);
+    ctx.translate(bx + bw / 2, y + rowH / 2);
+    ctx.scale(0.95 + 0.05 * pop, 0.95 + 0.05 * pop);
+
+    drawShadowCard(ctx, -bw / 2, -rowH / 2, bw, rowH, 22, 'rgba(10, 22, 42, 0.92)', 1);
+    drawRoundRect(ctx, -bw / 2, -rowH / 2, bw, rowH, 22);
+    ctx.strokeStyle = ep.col; ctx.lineWidth = u > 0.5 ? 3 : 2; ctx.stroke();
+
+    // Left Part Badge Pill
+    drawRoundRect(ctx, -bw / 2 + 24, -rowH / 2 + 26, 138, 70, 16);
+    ctx.fillStyle = ep.col; ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#071224';
+    ctx.font = `900 22px ${FONT_LAT}`;
+    ctx.fillText(ep.badge, -bw / 2 + 93, -rowH / 2 + 69);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 30px ${FONT_TE}`;
+    ctx.fillText(ep.te, -bw / 2 + 190, -rowH / 2 + 56);
+
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = `700 21px ${FONT_LAT}`;
+    ctx.fillText(ep.en, -bw / 2 + 190, -rowH / 2 + 94);
+    ctx.restore();
+  });
+
+  // Final Clean CTA Banner (y = 1105..1230, ZERO Part 6 hint!)
+  const ctaU = ss(seg(t, 145.2, 146.8));
+  if (ctaU > 0.01) {
+    const ctaS = spring(seg(t, 145.2, 146.8));
+    ctx.save();
+    ctx.globalAlpha = alpha * ctaU;
+    ctx.translate(W / 2, 1168);
+    ctx.scale(0.92 + 0.08 * ctaS, 0.92 + 0.08 * ctaS);
+    drawShadowCard(ctx, -(bw / 2), -62, bw, 124, 24, '#1D4ED8', 1);
+    drawRoundRect(ctx, -(bw / 2), -62, bw, 124, 24);
+    ctx.strokeStyle = '#93C5FD'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 29px ${FONT_TE}`;
+    ctx.fillText('వీడియోని సేవ్ చేయండి · Follow @dotwhyfolio', 0, -6);
+    ctx.fillStyle = '#DBEAFE';
+    ctx.font = `700 20px ${FONT_LAT}`;
+    ctx.fillText('5-PART TIME & TECHNOLOGY SERIES COMPLETE', 0, 34);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function render(t) {
+  world.update(t);
+  hud.clearRect(0, 0, W, H);
+
+  // Smooth transition: 2D Atlas + Airplane Hook -> 3D Orbital Space World
+  const mapAlpha = 1 - ss(seg(t, 17.5, 20.5));
+  if (mapAlpha > 0.01) {
+    hud.save();
+    hud.globalAlpha = mapAlpha;
+    hud.fillStyle = '#DCEBF4';
+    hud.fillRect(0, 0, W, H);
+
+    const cam = evalCam(CAM_KEYS, t);
+    const proj = makeProjector(cam, 0.49);
+    drawMap(hud, proj, { highlightIds: ['IND'], showStates: true, highlightState: 'Andhra Pradesh' });
+
+    // Draw Forest Ring & Crossed Cell Towers in Hook
+    const [fx, fy] = proj(PT_FOREST[0], PT_FOREST[1]);
+    hud.fillStyle = 'rgba(16, 185, 129, 0.22)';
+    hud.beginPath(); hud.arc(fx, fy, 86, 0, Math.PI * 2); hud.fill();
+    hud.strokeStyle = '#059669'; hud.lineWidth = 2.5; hud.stroke();
+
+    drawCellTower(hud, fx - 210, fy + 20, 1 - ss(seg(t, 9.8, 10.7)));
+    drawCellTower(hud, fx + 210, fy - 15, 1 - ss(seg(t, 9.8, 10.7)));
+
+    hud.restore();
+  }
+
+  // Beat 1: Hook Phone Widget
+  const hookAlpha = 1 - ss(seg(t, 9.8, 10.7));
+  drawPhoneHookWidget(hud, t, hookAlpha);
+
+  // Beat 2A: Subsea vs GPS Compare Card (10.5..19.2s)
+  const cmpAlpha = ss(seg(t, 10.4, 11.2)) * (1 - ss(seg(t, 18.7, 19.6)));
+  drawCompareSplit(hud, t, cmpAlpha);
+
+  // Beat 2B: 3D MEO Orbit Telemetry Bar (20..34s)
+  const barAlpha = ss(seg(t, 19.8, 21.0)) * (1 - ss(seg(t, 33.4, 34.4)));
+  drawOrbitTelemetryBar(hud, t, barAlpha);
+
+  // Beat 3: Atomic Clock Distance = c * dt & 1 ns = 30 cm (34..65s)
+  const clockAlpha = ss(seg(t, 34.0, 35.0)) * (1 - ss(seg(t, 64.5, 65.5)));
+  drawAtomicClockDashboard(hud, t, clockAlpha);
+
+  // Beat 4: 4-Satellite Trilateration Progress Matrix (65..90s)
+  const triAlpha = ss(seg(t, 65.2, 66.2)) * (1 - ss(seg(t, 89.0, 90.0)));
+  drawFourSatMatrix(hud, t, triAlpha);
+
+  // Beat 5: Einstein Relativity Clock Offset Dashboard (90..126.4s)
+  const relAlpha = ss(seg(t, 90.0, 91.2)) * (1 - ss(seg(t, 125.8, 126.7)));
+  drawRelativityDashboard(hud, t, relAlpha);
+
+  // Beat 6: Clean 5-Part Series Finale Strip (126.4..156s)
+  const finAlpha = ss(seg(t, 126.4, 127.4));
+  drawSeriesFinaleStrip(hud, t, finAlpha);
+
+  // Live 3D World Projected Pins (strictly above lower dashboard cards so ZERO text overlap!)
+  if (t >= 20.0 && t < 33.6) {
+    const pPin = world.project(...world.getPinPos().toArray());
+    if (pPin && pPin[1] < 1040) drawPinTag(hud, pPin[0], pPin[1], 'జీరో నెట్‌వర్క్ · GPS లాక్', 'PASSIVE RECEIVER · INDIA', '#38BDF8', ss(seg(t, 20.5, 22.0)));
+    const pSat = world.project(...world.getHeroPos(0).toArray());
+    if (pSat && pSat[1] < 1040) drawPinTag(hud, pSat[0], pSat[1], '20,200 కి.మీ MEO ఆర్బిట్', 'ONE-WAY RADIO SIGNAL', '#F59E0B', ss(seg(t, 23.0, 24.5)));
+  } else if (t >= 35.0 && t < 64.2) {
+    const pHero = world.project(...world.getHeroPos(3).toArray());
+    if (pHero) drawPinTag(hud, pHero[0], Math.min(pHero[1], 760), 'అటామిక్ క్లాక్ (Cesium)', 'PRECISION < 1 NANOSECOND', '#38BDF8', ss(seg(t, 41.5, 43.5)));
+  } else if (t >= 66.0 && t < 88.8) {
+    const labels = [
+      { idx: 0, te: 'SAT 1 · సర్కిల్ లాక్', en: 'DISTANCE RANGE', col: '#38BDF8', at: 67.5 },
+      { idx: 1, te: 'SAT 2 · 2 స్పాట్స్', en: 'INTERSECTION', col: '#F59E0B', at: 71.0 },
+      { idx: 2, te: 'SAT 3 · 3D లాక్', en: 'LAT · LON · ALT', col: '#10B981', at: 74.5 },
+      { idx: 3, te: 'SAT 4 · క్లాక్ ఫిక్స్!', en: 'QUARTZ ERROR SOLVED', col: '#F43F5E', at: 81.5 },
+    ];
+    for (const lb of labels) {
+      if (t >= lb.at) {
+        const p = world.project(...world.getHeroPos(lb.idx).toArray());
+        if (p && p[1] < 765) drawPinTag(hud, p[0], p[1], lb.te, lb.en, lb.col, ss(seg(t, lb.at, lb.at + 1.2)));
+      }
+    }
+  } else if (t >= 117.8 && t < 125.8) {
+    const pDrift = world.project(...world.getPinPos().toArray());
+    if (pDrift) drawPinTag(hud, pDrift[0], Math.min(pDrift[1], 680), '11 కి.మీ మ్యాప్ తప్పు!', 'UNFIXED +38 µs DRIFT', '#F43F5E', ss(seg(t, 118.2, 119.5)));
+  }
+
+  // Top Chrome: BrandBadge + SplitFlapHUD (y = 0..324)
+  drawBrandBadge(hud, 'PART 5 · FINALE');
+  if (t < 10.4) {
+    drawSplitFlapHUD(hud, 'సిగ్నల్ లేకున్నా...', 'NO CELL TOWER NEEDED', ['0', 'C', 'E', 'L', 'L'], 'GPS', 'AIRPLANE MODE · PASSIVE');
+  } else if (t < 33.8) {
+    drawSplitFlapHUD(hud, '20,200 కి.మీ ఎత్తులో', 'MEO GPS CONSTELLATION', ['2', '0', '2', '0', '0'], 'KM', '1-WAY PASSIVE LISTEN');
+  } else if (t < 65.0) {
+    drawSplitFlapHUD(hud, 'నానోసెకండ్ టైమ్ మ్యాజిక్', 'ATOMIC CLOCK PRECISION', ['1', 'N', 'S', '3', '0'], 'CM', 'DISTANCE = c × Δt');
+  } else if (t < 89.6) {
+    drawSplitFlapHUD(hud, 'కనీసం 4 శాటిలైట్లు!', '4-SAT TRILATERATION', ['4', 'S', 'A', 'T', 'S'], 'MIN', '3D LOCK + CLOCK BIAS');
+  } else if (t < 126.4) {
+    drawSplitFlapHUD(hud, 'ఐన్‌స్టీన్ రిలేటివిటీ!', 'EINSTEIN TIME DILATION', ['+', '3', '8', 'µ', 'S'], '/DAY', 'PREVENTING 11 KM DRIFT');
+  } else {
+    drawSplitFlapHUD(hud, '5-పార్ట్ సిరీస్ పూర్తి!', 'TIME & TECH FINALE', ['5', 'P', 'A', 'R', 'T'], 'END', 'SAVE & FOLLOW @DOTWHYFOLIO');
+  }
+
+  // Bottom CurioUI Info Card (y = H - 255)
+  const cardY = H - 255;
+  if (t < 10.4) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'సిగ్నల్ లేకున్నా GPS ఎలా వస్తుంది?', 'ఏరోప్లేన్ మోడ్ ఆన్ చేసినా ఫారెస్ట్ మధ్యలో మీ లైవ్ పిన్ లాక్!', 'Zero Mobile Data · Passive Space Signal', '#0EA5E9', 1);
+  } else if (t < 33.8) {
+    drawInfoCard(hud, 54, cardY, W - 108, '20,200 km శాటిలైట్ రేడియో!', 'ఇంటర్నెట్ ఫైబర్ లాగా 2-వే కాదు · ఫోన్ కేవలం సిగ్నల్ వింటుంది', '31 Active Satellites · 0 Bytes Uploaded', '#F59E0B', 1);
+  } else if (t < 65.0) {
+    drawInfoCard(hud, 54, cardY, W - 108, '1 నానోసెకండ్ = 30 సెం.మీ తేడా!', 'శాటిలైట్ లోపల నానోసెకండ్ మిస్ అవ్వని అటామిక్ క్లాక్ టైమింగ్', 'Distance = Speed of Light × Time Difference', '#F43F5E', 1);
+  } else if (t < 89.6) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'కనీసం 4 శాటిలైట్లు తప్పనిసరి!', '3 శాటిలైట్లు 3D స్పాట్ ఇస్తాయి · 4వది ఫోన్ క్వార్ట్జ్ క్లాక్ ఫిక్స్ చేస్తుంది', '4 Unknowns: Lat, Lon, Alt & Receiver Clock', '#10B981', 1);
+  } else if (t < 126.4) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'రిలేటివిటీ లేకుంటే 11 km తప్పు!', 'గంటకు 14,000 km స్పీడ్ (−7µs) + తక్కువ గ్రావిటీ (+45µs) = +38µs/day', 'Einstein Correction Built Into Every GPS Clock', '#D97706', 1);
+  } else {
+    drawInfoCard(hud, 54, cardY, W - 108, 'వీడియో సేవ్ చేసి ఫాలో అవ్వండి!', 'అస్సాం · IST · నేపాల్ · సముద్రపు కేబుల్స్ · GPS అటామిక్ క్లాక్స్', '5-Part Series Complete · @dotwhyfolio', '#1D4ED8', 1);
+  }
+
+  // Subtitle Pill at y = 1365
+  drawSubtitlePill(hud, t, window.CUES);
+}
+
+window.render = render;
+render(0);
+window.READY = true;
+</script>
+</body>
+</html>

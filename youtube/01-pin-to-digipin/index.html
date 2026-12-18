@@ -1,0 +1,766 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>DotWhyFolio | PIN Code (1972) vs DIGIPIN (2025) — 16:9 YouTube Explainer</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #B5D1E8;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./assets/curio_ui.js"></script>
+<script src="./assets/cues.js"></script>
+<script>
+(() => {
+  const UI = window.CurioUI;
+  const { PAL, FONT_TE, FONT_LAT, clamp, lerp, seg, ss, eo, eio, evalCam, mercY, drawRoundRect, drawShadowCard } = UI;
+
+  // 16:9 YouTube Widescreen Resolution
+  const W = 1920, H = 1080;
+  const canvas = document.getElementById('c');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  // Duration matched to voiceover.wav (307.04s) + 0.96s clean tail
+  window.DUR = 308.0;
+
+  // Procedural foley cues synced across 12 chapters
+  window.EV = [
+    { t: 0.25, type: 'flip' },
+    { t: 9.30, type: 'tick' },
+    { t: 13.45, type: 'tick' },
+    { t: 17.38, type: 'ding' },
+    { t: 24.95, type: 'whoosh' },
+    { t: 47.85, type: 'flip' },
+    { t: 60.65, type: 'ding' },
+    { t: 68.65, type: 'whoosh' },
+    { t: 73.75, type: 'tick' },
+    { t: 79.00, type: 'tick' },
+    { t: 82.40, type: 'tick' },
+    { t: 86.55, type: 'tick' },
+    { t: 90.25, type: 'tick' },
+    { t: 91.95, type: 'ding' },
+    { t: 101.00, type: 'whoosh' },
+    { t: 119.50, type: 'flip' },
+    { t: 125.65, type: 'whoosh' },
+    { t: 128.45, type: 'tick' },
+    { t: 133.05, type: 'tick' },
+    { t: 139.10, type: 'tick' },
+    { t: 144.15, type: 'ding' },
+    { t: 155.12, type: 'thump' },
+    { t: 171.88, type: 'whoosh' },
+    { t: 184.40, type: 'flip' },
+    { t: 195.65, type: 'ding' },
+    { t: 200.38, type: 'whoosh' },
+    { t: 206.60, type: 'tick' },
+    { t: 210.55, type: 'tick' },
+    { t: 217.30, type: 'tick' },
+    { t: 220.85, type: 'ding' },
+    { t: 228.25, type: 'whoosh' },
+    { t: 239.65, type: 'flip' },
+    { t: 257.45, type: 'whoosh' },
+    { t: 263.85, type: 'ding' },
+    { t: 267.85, type: 'ding' },
+    { t: 272.12, type: 'ding' },
+    { t: 276.90, type: 'ding' },
+    { t: 284.68, type: 'whoosh' },
+    { t: 303.50, type: 'ding' },
+  ];
+
+  // State -> PIN Zone (1..8) lookup matching exact india_states.js names
+  const STATE_ZONE = {
+    'Delhi': 1, 'Haryana': 1, 'Punjab': 1, 'Himachal Pradesh': 1, 'Jammu and Kashmir': 1, 'Ladakh': 1, 'Chandigarh': 1,
+    'Uttar Pradesh': 2, 'Uttarakhand': 2,
+    'Rajasthan': 3, 'Gujarat': 3, 'Dadra and Nagar Haveli and Daman and Diu': 3,
+    'Maharashtra': 4, 'Madhya Pradesh': 4, 'Chhattisgarh': 4, 'Goa': 4,
+    'Andhra Pradesh': 5, 'Telangana': 5, 'Karnataka': 5,
+    'Tamil Nadu': 6, 'Kerala': 6, 'Puducherry': 6, 'Lakshadweep': 6,
+    'West Bengal': 7, 'Odisha': 7, 'Assam': 7, 'Arunachal Pradesh': 7, 'Sikkim': 7, 'Meghalaya': 7, 'Nagaland': 7, 'Manipur': 7, 'Mizoram': 7, 'Tripura': 7, 'Andaman and Nicobar': 7,
+    'Bihar': 8, 'Jharkhand': 8
+  };
+
+  const ZONE_COLORS = {
+    1: '#EF4444', // Red - North
+    2: '#F97316', // Orange - North
+    3: '#F59E0B', // Amber - West
+    4: '#84CC16', // Lime - West/Central
+    5: '#D91E2A', // Crimson - AP / TS / KA
+    6: '#0EA5E9', // Sky - South
+    7: '#10B981', // Emerald - East / NE
+    8: '#8B5CF6', // Violet - Bihar / Jharkhand
+  };
+
+  const ZONE_CENTERS = [
+    { z: 1, lon: 76.5, lat: 31.0, lbl: '1' },
+    { z: 2, lon: 80.5, lat: 27.2, lbl: '2' },
+    { z: 3, lon: 72.5, lat: 24.5, lbl: '3' },
+    { z: 4, lon: 77.8, lat: 21.0, lbl: '4' },
+    { z: 5, lon: 78.8, lat: 16.0, lbl: '5' },
+    { z: 6, lon: 77.6, lat: 10.8, lbl: '6' },
+    { z: 7, lon: 91.5, lat: 24.5, lbl: '7' },
+    { z: 8, lon: 85.5, lat: 24.5, lbl: '8' },
+  ];
+
+  // Projector supporting custom center screen offset (xRatio=0.67 places India cleanly on right stage)
+  function makeWideProjector(cam, xRatio = 0.67, yRatio = 0.49) {
+    const pxPerDeg = 1280 / cam.spanLon;
+    const cyMerc = mercY(cam.lat);
+    return (lon, lat) => [
+      W * xRatio + (lon - cam.lon) * pxPerDeg,
+      H * yRatio - (mercY(lat) - cyMerc) * pxPerDeg
+    ];
+  }
+
+  function drawCardShadow(x, y, w, h, r, bg = PAL.cardBg, alpha = 1) {
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(20, 22, 24, 0.16)';
+    ctx.shadowBlur = 24; ctx.shadowOffsetY = 8;
+    ctx.fillStyle = bg;
+    drawRoundRect(ctx, x, y, w, h, r);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawWideMap(proj, opts = {}) {
+    const { zoneFillAlpha = 0, activeZones = null, focusZone = null, darkWash = 0 } = opts;
+    ctx.fillStyle = PAL.ocean;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle longitude/latitude grid
+    ctx.save();
+    ctx.strokeStyle = 'rgba(28, 27, 25, 0.07)';
+    ctx.lineWidth = 1.2;
+    for (let lo = 60; lo <= 105; lo += 5) {
+      const [px] = proj(lo, 20);
+      if (px >= 0 && px <= W) { ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, H); ctx.stroke(); }
+    }
+    for (let la = 0; la <= 45; la += 5) {
+      const [, py] = proj(80, la);
+      if (py >= 0 && py <= H) { ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(W, py); ctx.stroke(); }
+    }
+    ctx.restore();
+
+    for (const c of (window.WORLD_MAP || [])) {
+      const hi = c.id === 'IND';
+      ctx.save();
+      ctx.beginPath();
+      for (const ring of c.polys) {
+        for (let i = 0; i < ring.length; i++) {
+          const [px, py] = proj(ring[i][0], ring[i][1]);
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      }
+      ctx.fillStyle = hi ? PAL.landIndia : PAL.landOther;
+      ctx.fill();
+      ctx.strokeStyle = hi ? '#7B7364' : PAL.coast;
+      ctx.lineWidth = hi ? 2.6 : 1.3;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (window.INDIA_STATES) {
+      for (const st of window.INDIA_STATES) {
+        const z = STATE_ZONE[st.name] || 0;
+        const showZ = zoneFillAlpha > 0 && (!activeZones || activeZones.has(z));
+        const isFocus = focusZone && z === focusZone;
+        ctx.save();
+        ctx.beginPath();
+        for (const ring of st.polys) {
+          for (let i = 0; i < ring.length; i++) {
+            const [px, py] = proj(ring[i][0], ring[i][1]);
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+        }
+        if (showZ && z) {
+          ctx.fillStyle = ZONE_COLORS[z];
+          ctx.globalAlpha = isFocus ? 0.56 : 0.28 * zoneFillAlpha;
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = isFocus ? '#88131A' : 'rgba(130, 122, 106, 0.45)';
+        ctx.lineWidth = isFocus ? 2.4 : 1.1;
+        ctx.setLineDash([8, 6]);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (darkWash > 0.01) {
+      ctx.save();
+      ctx.fillStyle = `rgba(18, 28, 42, ${darkWash})`;
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
+  }
+
+  function drawWideBrandAndHUD(chLabel, labelTe, labelEn, chars, suffix, subStrip, alpha = 1) {
+    // Top Brand Pill
+    drawCardShadow(56, 40, 410, 44, 22, PAL.navy, 0.96);
+    ctx.save();
+    ctx.fillStyle = PAL.crimson;
+    ctx.beginPath(); ctx.arc(80, 62, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(80, 62, 11, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#F8FAFC'; ctx.font = `800 18px ${FONT_LAT}`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(`DOTWHYFOLIO  ·  ${chLabel}`, 102, 63);
+    ctx.restore();
+
+    if (alpha <= 0.01) return;
+    // Left Column Split-Flap HUD (x=56, y=102, w=660)
+    const x = 56, y = 102, w = 660, h = subStrip ? 168 : 118;
+    drawCardShadow(x, y, w, h, 16, PAL.navy, alpha);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#F8FAFC'; ctx.font = `700 24px ${FONT_TE}`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(labelTe, x + 26, y + 22);
+    ctx.fillStyle = '#9FB0C7'; ctx.font = `600 17px ${FONT_LAT}`;
+    ctx.fillText(labelEn, x + 26, y + 58);
+
+    // Compact tiles right side of HUD (fits cleanly even for 10 DIGIPIN chars without hitting labelEn)
+    const tileW = chars.length > 6 ? 24 : 38;
+    const tileGap = chars.length > 6 ? 27 : 44;
+    let tx = x + w - 20 - (chars.length * tileGap) - (suffix ? 56 : 8);
+    const ty = y + 28;
+    for (const ch of chars) {
+      ctx.fillStyle = '#F6F3EC';
+      drawRoundRect(ctx, tx, ty, tileW, 54, 5); ctx.fill();
+      ctx.fillStyle = 'rgba(20, 30, 45, 0.14)';
+      ctx.fillRect(tx, ty + 26, tileW, 2);
+      ctx.fillStyle = PAL.ink; ctx.font = `800 ${chars.length > 6 ? 19 : 30}px ${FONT_LAT}`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(ch, tx + tileW / 2, ty + 28);
+      tx += tileGap;
+    }
+    if (suffix) {
+      ctx.fillStyle = '#E2E8F0'; ctx.font = `800 19px ${FONT_LAT}`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(suffix, tx + 6, ty + 27);
+    }
+    if (subStrip) {
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(x + 24, y + 108, w - 48, 1.5);
+      ctx.fillStyle = '#FBBF24'; ctx.font = `600 21px ${FONT_TE}`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(subStrip, x + 26, y + 138);
+    }
+    ctx.restore();
+  }
+
+  function drawLeftInfoCard(y, title, subTe, subEn, accent = PAL.crimson, alpha = 1) {
+    if (alpha <= 0.01) return;
+    const x = 56, w = 660, h = subEn ? 172 : 140;
+    drawCardShadow(x, y, w, h, 16, PAL.cardBg, alpha);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = accent;
+    drawRoundRect(ctx, x, y, 11, h, [16, 0, 0, 16]); ctx.fill();
+    ctx.fillStyle = PAL.ink; ctx.font = `800 44px ${FONT_TE}`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(title, x + 28, y + 20);
+    ctx.fillStyle = PAL.ink; ctx.font = `600 26px ${FONT_TE}`;
+    ctx.fillText(subTe, x + 28, y + 84);
+    if (subEn) {
+      ctx.fillStyle = PAL.muted; ctx.font = `600 19px ${FONT_LAT}`;
+      ctx.fillText(subEn, x + 28, y + 124);
+    }
+    ctx.restore();
+  }
+
+  function drawMapPin(proj, lonlat, titleTe, subEn, color, alpha, pulseT = 0) {
+    if (alpha <= 0.01) return;
+    const [px, py] = proj(lonlat[0], lonlat[1]);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (pulseT > 0) {
+      const r = 14 + 32 * ((pulseT * 1.1) % 1);
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = alpha * (1 - ((pulseT * 1.1) % 1)) * 0.65;
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.globalAlpha = alpha;
+    }
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(px, py, 10, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = PAL.white; ctx.lineWidth = 3; ctx.stroke();
+
+    ctx.font = `700 22px ${FONT_TE}`;
+    const w1 = ctx.measureText(titleTe).width;
+    ctx.font = `600 17px ${FONT_LAT}`;
+    const w2 = subEn ? ctx.measureText(subEn).width : 0;
+    const bw = Math.max(w1, w2) + 34, bh = subEn ? 62 : 38;
+    const bx = clamp(px - bw / 2, 740, W - bw - 40);
+    const by = py - bh - 16;
+    drawCardShadow(bx, by, bw, bh, 12, PAL.cardBg, alpha);
+    ctx.fillStyle = color;
+    drawRoundRect(ctx, bx, by, 7, bh, [12, 0, 0, 12]); ctx.fill();
+    ctx.fillStyle = PAL.ink; ctx.font = `700 21px ${FONT_TE}`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(titleTe, bx + 16, by + 9);
+    if (subEn) {
+      ctx.fillStyle = color; ctx.font = `700 17px ${FONT_LAT}`;
+      ctx.fillText(subEn, bx + 16, by + 35);
+    }
+    ctx.restore();
+  }
+
+  function drawWideSubtitle(t) {
+    const active = (window.CUES || []).find(q => t >= q.t0 && t <= q.t1);
+    if (!active) return;
+    const fade = Math.min(ss(seg(t, active.t0, active.t0 + 0.14)), 1 - ss(seg(t, active.t1 - 0.14, active.t1)));
+    if (fade <= 0.02) return;
+
+    ctx.save();
+    ctx.font = `700 32px ${FONT_TE}`;
+    const maxW = 1320;
+    const words = active.text.split(' ');
+    const lines = [];
+    let line = '';
+    for (const w of words) {
+      const test = line ? line + ' ' + w : w;
+      if (ctx.measureText(test).width > maxW - 80 && line) { lines.push(line); line = w; }
+      else line = test;
+    }
+    if (line) lines.push(line);
+
+    const lineH = 44;
+    const boxH = lines.length * lineH + 30;
+    const boxW = Math.min(maxW, Math.max(...lines.map(l => ctx.measureText(l).width)) + 90);
+    const bx = (W - boxW) / 2, by = 1020 - boxH;
+    drawCardShadow(bx, by, boxW, boxH, 20, PAL.pillBg, fade * 0.96);
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = PAL.ink;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], W / 2, by + 15 + (i + 0.5) * lineH);
+    }
+    ctx.restore();
+  }
+
+  // Right-Stage DIGIPIN hierarchical 4x4 symbol grid
+  const DIGIPIN_ALPHABET = [
+    ['F', 'C', '9', '8'],
+    ['J', '3', '2', '7'],
+    ['K', '4', '5', '6'],
+    ['L', 'M', 'P', 'T']
+  ];
+
+  const CAM_KEYS = [
+    { t: 0.0,   lon: 80.5, lat: 21.5, spanLon: 35.0 },
+    { t: 100.0, lon: 80.5, lat: 21.5, spanLon: 35.0 },
+    { t: 104.0, lon: 79.0, lat: 19.5, spanLon: 28.0 }, // Letter journey West -> East India
+    { t: 141.0, lon: 78.5, lat: 23.0, spanLon: 26.0 }, // 110001 Delhi clear in upper-right
+    { t: 155.0, lon: 78.5, lat: 17.5, spanLon: 24.0 },
+    { t: 257.0, lon: 80.5, lat: 21.5, spanLon: 35.0 }, // Quiz full India
+    { t: 308.0, lon: 80.5, lat: 21.5, spanLon: 35.0 },
+  ];
+
+  window.render = function(t) {
+    const cam = evalCam(CAM_KEYS, t);
+    const proj = makeWideProjector(cam, 0.67, 0.48);
+
+    // Determine map overlay state per chapter
+    let zoneFillAlpha = 0, activeZones = null, focusZone = null, darkWash = 0;
+    if (t >= 68.62 && t < 100.97) {
+      zoneFillAlpha = 1;
+      activeZones = new Set();
+      if (t >= 73.7) activeZones.add(1);
+      if (t >= 78.9) activeZones.add(2);
+      if (t >= 82.3) { activeZones.add(3); activeZones.add(4); }
+      if (t >= 86.5) { activeZones.add(5); activeZones.add(6); activeZones.add(7); activeZones.add(8); }
+      if (t >= 91.9) focusZone = 5;
+    } else if (t >= 171.85 && t < 257.43) {
+      darkWash = 0.25 * Math.min(ss(seg(t, 171.85, 173.0)), 1 - ss(seg(t, 256.5, 257.43)));
+    }
+
+    drawWideMap(proj, { zoneFillAlpha, activeZones, focusZone, darkWash });
+
+    // 1. HOOK (0 - 24.93)
+    if (t < 24.93) {
+      const showDigi = t >= 17.34;
+      drawWideBrandAndHUD(
+        'CH 1 · HOOK',
+        showDigi ? 'కొత్త డిజిటల్ కోడ్ · DIGIPIN' : 'భారతదేశపు PIN కోడ్',
+        showDigi ? '4M × 4M PRECISION GRID' : '50+ YEARS OF 6 DIGITS',
+        showDigi ? ['3', 'J', '2', '5', '2', 'M', 'L', '8', 'J', '9'] : ['5', '0', '0', '0', '0', '1'],
+        showDigi ? 'DIGI' : 'PIN',
+        showDigi ? 'ఇంటి ముందు 4 మీటర్ల చతురస్రాన్నే గుర్తిస్తుంది!' : '6 అంకెలతో దేశం అంతా ఉత్తరం ఎలా చేరుతుంది?'
+      );
+      drawLeftInfoCard(292, showDigi ? '4m × 4m DIGIPIN!' : '6 అంకెల రహస్యం', showDigi ? '10 అక్షరాల కొత్త డిజిటల్ చిరునామా!' : '1వ అంకె దేశ భాగం · 3వ అంకె జిల్లాల గుంపు', showDigi ? 'PIN vs DIGIPIN — Complete Explainer' : '1972 Postal Index Number', showDigi ? PAL.teal : PAL.crimson);
+
+      // Left stage highlight pills
+      drawCardShadow(56, 488, 660, 128, 16, PAL.cardBg, 0.96);
+      ctx.save();
+      ctx.fillStyle = t >= 9.28 && t < 13.4 ? PAL.crimson : PAL.navy;
+      ctx.font = `700 24px ${FONT_TE}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText('1) మొదటి అంకె  →  దేశంలోని జోన్', 84, 510);
+      ctx.fillStyle = t >= 13.4 && t < 17.3 ? PAL.amber : PAL.navy;
+      ctx.fillText('2) 3వ అంకె  →  సార్టింగ్ జిల్లాల గుంపు', 84, 556);
+      ctx.restore();
+
+      drawMapPin(proj, [78.48, 17.38], 'హైదరాబాద్ (500001)', 'Zone 5 · South India', PAL.crimson, 1, t);
+      if (showDigi) {
+        const [hx, hy] = proj(78.48, 17.38);
+        ctx.save();
+        ctx.strokeStyle = PAL.teal; ctx.lineWidth = 4;
+        ctx.strokeRect(hx - 26, hy - 26, 52, 52);
+        ctx.restore();
+      }
+    }
+
+    // 2. PRE-1972 MANUAL SORTING CHAOS (24.93 - 47.83)
+    else if (t < 47.83) {
+      drawWideBrandAndHUD('CH 2 · 1972 ముందు', 'పాత పోస్టల్ వ్యవస్థ', 'MANUAL HAND-SORTING', ['?', '?', '?', '?', '?', '?'], 'NONE', 'కోడ్ లేక ముందు మనుషులే చిరునామా చదివి వేరు చేసేవాళ్ళు!');
+      drawLeftInfoCard(292, 'ఒకే పేరు... ఎన్నో ఊళ్లు!', 'భాషలు వేరు · చేతిరాత తప్పులు · ఆలస్యం', 'Why India desperately needed one universal code', PAL.amber);
+
+      // Show "Rampur" ambiguity across 3 states on India map (spaced cleanly)
+      drawMapPin(proj, [79.02, 28.40], 'రాంపూర్ (UP)', 'Duplicate Village Name!', PAL.crimson, eo(seg(t, 28.2, 29.2)), t);
+      drawMapPin(proj, [76.50, 30.80], 'రాంపూర్ (North)', 'Which Rampur?', PAL.amber, eo(seg(t, 30.0, 31.0)));
+      drawMapPin(proj, [81.65, 21.25], 'రాంపూర్ (CG)', 'Language & Handwriting Errors', PAL.navy, eo(seg(t, 32.2, 33.2)));
+
+      // Language script strip on left
+      drawCardShadow(56, 488, 660, 120, 16, PAL.navy, 0.96);
+      ctx.save();
+      ctx.fillStyle = '#FBBF24'; ctx.font = `700 26px ${FONT_TE}`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('తెలుగు  ·  हिन्दी  ·  தமிழ்  ·  বাংলা  ·  मराठी', 386, 548);
+      ctx.restore();
+    }
+
+    // 3. AUG 15, 1972 LAUNCH & VELANKAR (47.83 - 68.62)
+    else if (t < 68.62) {
+      drawWideBrandAndHUD('CH 3 · 1972 ఆగస్టు 15', 'PIN కోడ్ ఆవిష్కరణ', 'POSTAL INDEX NUMBER', ['1', '9', '7', '2'], 'PIN', '1972 ఆగస్టు 15న భారతదేశంలో PIN వ్యవస్థ మొదలైంది!');
+      drawLeftInfoCard(292, 'శ్రీరామ్ భికాజీ వేలంకర్', 'కమ్యూనికేషన్స్ మంత్రిత్వ శాఖ అదనపు కార్యదర్శి', 'Shriram Bhikaji Velankar · Architect of India PIN', PAL.crimson);
+
+      // Right-lower editorial card showing P I N expansion (clears Delhi pin cleanly at top)
+      drawCardShadow(1150, 700, 710, 150, 20, PAL.cardBg, 0.96);
+      ctx.save();
+      ctx.fillStyle = PAL.crimson; ctx.font = `800 34px ${FONT_LAT}`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('P · I · N  =  Postal Index Number', 1505, 756);
+      ctx.fillStyle = PAL.ink; ctx.font = `700 21px ${FONT_TE}`;
+      ctx.fillText('లక్ష్యం ఒక్కటే: ఉత్తరాలను త్వరగా, తప్పులు లేకుండా వేరు చేయడం!', 1505, 812);
+      ctx.restore();
+
+      drawMapPin(proj, [77.21, 28.61], 'న్యూఢిల్లీ · ఆగస్టు 15, 1972', 'Nationwide PIN Launch', PAL.navy, 1, t);
+    }
+
+    // 4. ALL 9 POSTAL ZONES ON INDIA MAP (68.62 - 100.97)
+    else if (t < 100.97) {
+      const zNow = t < 78.9 ? '1' : t < 82.3 ? '2' : t < 86.5 ? '4' : t < 90.2 ? '8' : t < 91.9 ? '9' : '5';
+      drawWideBrandAndHUD('CH 4 · 9 జోన్లు', 'దేశంలోని 9 పోస్టల్ జోన్లు', '8 REGIONS + 1 ARMY ZONE', ['Z', 'O', 'N', 'E', '0', zNow], 'MAPS', 'మన ఆంధ్రప్రదేశ్, తెలంగాణ 5వ జోన్లో ఉన్నాయి!');
+      drawLeftInfoCard(292, t >= 91.9 ? 'ZONE 5: AP & తెలంగాణ!' : '9 పోస్టల్ జోన్లు', t >= 91.9 ? 'అందుకే మన PIN కోడ్లు "5" తో మొదలవుతాయి!' : 'ఉత్తరం (1,2) · పడమర (3,4) · దక్షిణం (5,6) · తూర్పు (7,8)', '9th Zone: Army Postal Service (APS)', t >= 91.9 ? PAL.crimson : PAL.navy);
+
+      // Compact Zone Legend Card on left
+      drawCardShadow(56, 488, 660, 270, 16, PAL.cardBg, 0.96);
+      const rows = [
+        ['1, 2', 'ఉత్తర భారతం (Delhi, PB, UP, UK...)', 1],
+        ['3, 4', 'పడమర భారతం (RJ, GJ, MH, MP...)', 3],
+        ['5, 6', 'దక్షిణ భారతం (AP, TS, KA, TN, KL)', 5],
+        ['7, 8', 'తూర్పు & ఈశాన్య (WB, OD, BR, NE)', 7],
+        ['9', 'ఆర్మీ పోస్టల్ సర్వీస్ (APS)', 9],
+      ];
+      ctx.save();
+      rows.forEach(([num, txt, z], idx) => {
+        const ry = 510 + idx * 48;
+        const hi = (t >= 91.9 && z === 5);
+        ctx.fillStyle = hi ? PAL.crimson : (ZONE_COLORS[z] || PAL.navy);
+        drawRoundRect(ctx, 80, ry, 74, 34, 8); ctx.fill();
+        ctx.fillStyle = PAL.white; ctx.font = `800 18px ${FONT_LAT}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(num, 117, ry + 18);
+        ctx.fillStyle = hi ? PAL.crimson : PAL.ink; ctx.font = `${hi ? 800 : 600} 21px ${FONT_TE}`;
+        ctx.textAlign = 'left';
+        ctx.fillText(txt, 170, ry + 18);
+      });
+      ctx.restore();
+
+      // Zone digit pins floating cleanly over map states
+      for (const zc of ZONE_CENTERS) {
+        if (!activeZones || activeZones.has(zc.z)) {
+          const [zx, zy] = proj(zc.lon, zc.lat);
+          const is5 = focusZone === 5 && zc.z === 5;
+          const r = is5 ? 24 : 18;
+          ctx.save();
+          ctx.fillStyle = ZONE_COLORS[zc.z];
+          ctx.beginPath(); ctx.arc(zx, zy, r, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = PAL.white; ctx.lineWidth = 3; ctx.stroke();
+          ctx.fillStyle = PAL.white; ctx.font = `800 ${is5 ? 24 : 19}px ${FONT_LAT}`;
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(zc.lbl, zx, zy + 1);
+          ctx.restore();
+        }
+      }
+      if (t >= 90.2) {
+        drawCardShadow(1540, 120, 310, 68, 14, PAL.navy, 0.96);
+        ctx.save();
+        ctx.fillStyle = '#FBBF24'; ctx.font = `800 22px ${FONT_LAT}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('ZONE 9 · ARMY POST (APS)', 1695, 155);
+        ctx.restore();
+      }
+    }
+
+    // 5. LETTER TRAVELS: POST OFFICE -> SORTING HQ -> DELIVERY PO (100.97 - 125.63)
+    else if (t < 125.63) {
+      drawWideBrandAndHUD('CH 5 · ప్రయాణం', 'ఉత్తరం ఎలా ప్రయాణిస్తుంది?', 'POST OFFICE → SORTING HQ', ['S', 'O', 'R', 'T'], 'RMS', 'చేతిరాత కన్నా PIN అంకెలే ప్రతి దశలో మార్గదర్శి!');
+      drawLeftInfoCard(292, '3 దశల ప్రయాణం!', 'గ్రామ పోస్టాఫీస్ → నగర సార్టింగ్ కేంద్రం → డెలివరీ', 'Confusion drops at every sorting step', PAL.teal);
+
+      // Path on map: Mumbai [72.88, 19.08] -> Nagpur Sorting Hub [79.08, 21.14] -> Visakhapatnam [83.30, 17.68]
+      const stops = [[72.88, 19.08], [79.08, 21.14], [83.30, 17.68]].map(([lo, la]) => proj(lo, la));
+      ctx.save();
+      ctx.strokeStyle = PAL.crimson; ctx.lineWidth = 5; ctx.setLineDash([12, 8]);
+      ctx.beginPath(); ctx.moveTo(stops[0][0], stops[0][1]); ctx.lineTo(stops[1][0], stops[1][1]); ctx.lineTo(stops[2][0], stops[2][1]); ctx.stroke();
+      ctx.setLineDash([]);
+      // Animated envelope dot moving along stops
+      const u = clamp(seg(t, 102.0, 123.0), 0, 1);
+      const ex = u < 0.5 ? lerp(stops[0][0], stops[1][0], u * 2) : lerp(stops[1][0], stops[2][0], (u - 0.5) * 2);
+      const ey = u < 0.5 ? lerp(stops[0][1], stops[1][1], u * 2) : lerp(stops[1][1], stops[2][1], (u - 0.5) * 2);
+      drawCardShadow(ex - 26, ey - 18, 52, 36, 6, PAL.white, 1);
+      ctx.strokeStyle = PAL.crimson; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(ex - 24, ey - 16); ctx.lineTo(ex, ey + 2); ctx.lineTo(ex + 24, ey - 16); ctx.stroke();
+      ctx.restore();
+
+      drawMapPin(proj, [72.88, 19.08], '1. మీ ఊరి పోస్టాఫీస్', 'Origin PO', PAL.navy, 1);
+      drawMapPin(proj, [79.08, 21.14], '2. సార్టింగ్ కేంద్రం (HQ)', 'Main RMS Hub', PAL.amber, eo(seg(t, 106.0, 107.0)), t);
+      drawMapPin(proj, [83.30, 17.68], '3. డెలివరీ పోస్టాఫీస్', 'Final PO', PAL.teal, eo(seg(t, 119.0, 120.0)));
+    }
+
+    // 6. 6-DIGIT ANATOMY: 110001 BREAKDOWN (125.63 - 155.10)
+    else if (t < 155.10) {
+      drawWideBrandAndHUD('CH 6 · 6 అంకెలు', '110001 అంకెల విశ్లేషణ', 'ANATOMY OF A PIN CODE', ['1', '1', '0', '0', '0', '1'], 'DEL', '1వ అంకె జోన్ · 3 అంకెలు సార్టింగ్ జిల్లా · చివరి 3 పోస్టాఫీస్!');
+      drawLeftInfoCard(292, '110001 = న్యూఢిల్లీ', '1 (ఉత్తర జోన్) · 10 (సబ్ జోన్ + జిల్లా) · 001 (PO)', 'Break down your own 6-digit PIN like this!', PAL.crimson);
+
+      // Giant 6-Tile Split-Flap Anatomy Panel on lower-right (clears Delhi pin at top)
+      drawCardShadow(800, 560, 1040, 310, 22, PAL.cardBg, 0.98);
+      const digits = ['1', '1', '0', '0', '0', '1'];
+      const colors = [PAL.crimson, PAL.amber, PAL.navy, PAL.teal, PAL.teal, PAL.teal];
+      const activeIdx = t < 128.4 ? 0 : t < 131.2 ? 1 : t < 136.6 ? 2 : 5;
+      ctx.save();
+      digits.forEach((d, idx) => {
+        const tx = 860 + idx * 156, ty = 610;
+        const hi = (idx === activeIdx) || (activeIdx === 2 && idx < 3) || (activeIdx === 5 && idx >= 3);
+        ctx.fillStyle = hi ? colors[idx] : PAL.navy;
+        drawRoundRect(ctx, tx, ty, 124, 148, 16); ctx.fill();
+        ctx.fillStyle = PAL.white; ctx.font = `800 76px ${FONT_LAT}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(d, tx + 62, ty + 78);
+      });
+      // Group brackets underneath
+      ctx.fillStyle = PAL.crimson; ctx.font = `700 24px ${FONT_TE}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('జోన్ (1)', 922, 794);
+      ctx.fillStyle = PAL.navy;
+      ctx.fillText('←  సార్టింగ్ జిల్లా (110)  →', 1078, 830);
+      ctx.fillStyle = PAL.teal;
+      ctx.fillText('←  నిర్దిష్ట పోస్టాఫీసు (001)  →', 1546, 812);
+      ctx.restore();
+
+      drawMapPin(proj, [77.21, 28.61], 'న్యూఢిల్లీ GPO (110001)', 'Zone 1 · Sorting District 110 · PO 001', PAL.crimson, 1, t);
+    }
+
+    // 7. THE LIMIT OF PIN CODE (155.10 - 171.85)
+    else if (t < 171.85) {
+      drawWideBrandAndHUD('CH 7 · పరిమితి', 'PIN కోడ్ పరిమితి', 'LAST-MILE PROBLEM', ['1', '0', '0', 'm', '?'], 'AREA', 'ఒక PIN పరిధిలో వేల ఇళ్లు — చివరి 100 మీటర్లు వెతుక్కోవాలి!');
+      drawLeftInfoCard(292, 'ఒక్క PIN · వేల ఇళ్లు!', 'వీధి పేర్లు, ఇంటి నంబర్లు లేని చోట కష్టం', 'Delivery riders struggle in the last 100 meters', PAL.amber);
+
+      // Urban crowd polygon visualization on right (x=820, y=140, w=1000, h=720)
+      drawCardShadow(820, 140, 1000, 720, 24, '#F6F3EC', 0.96);
+      ctx.save();
+      ctx.strokeStyle = PAL.crimson; ctx.lineWidth = 4; ctx.setLineDash([12, 8]);
+      ctx.beginPath(); ctx.ellipse(1320, 500, 410, 270, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      // 42 deterministic house rooftops inside single PIN polygon
+      for (let i = 0; i < 42; i++) {
+        const ang = i * 2.39996;
+        const rad = 42 * Math.sqrt(i + 1);
+        const hx = 1320 + Math.cos(ang) * rad * 1.25;
+        const hy = 500 + Math.sin(ang) * rad * 0.82;
+        ctx.fillStyle = i === 18 ? PAL.amber : '#C7BFA9';
+        drawRoundRect(ctx, hx - 14, hy - 12, 28, 24, 5); ctx.fill();
+      }
+      ctx.fillStyle = PAL.crimson; ctx.font = `800 32px ${FONT_TE}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('1 PIN కోడ్ = వేల ఇళ్లు! (? ఎక్కడ ?)', 1320, 200);
+      ctx.fillStyle = PAL.navy; ctx.font = `700 24px ${FONT_TE}`;
+      ctx.fillText('చివరి 100m డెలివరీ వ్యక్తి వెతకాల్సిందే!', 1320, 810);
+      ctx.restore();
+    }
+
+    // 8. ENTER DIGIPIN: MAY 27, 2025 (171.85 - 200.35)
+    else if (t < 200.35) {
+      drawWideBrandAndHUD('CH 8 · DIGIPIN', 'డిజిపిన్ · DIGIPIN (2025)', '4M × 4M DIGITAL ADDRESS GRID', ['3', 'J', '2', '5', '2', 'M', 'L', '8', 'J', '9'], 'DIGI', '2025 మే 27న ప్రారంభం · అక్షాంశం & రేఖాంశం ఆధారంగా 10 అక్షరాల కోడ్!');
+      drawLeftInfoCard(292, 'India Post × IIT-H × ISRO', 'IIT హైదరాబాద్ + ISRO NRSC కలిసి రూపొందించాయి', '10-character geocode for every 4m × 4m square', PAL.teal);
+
+      // Partner pills on left
+      drawCardShadow(56, 488, 660, 120, 16, PAL.navy, 0.96);
+      ctx.save();
+      ctx.fillStyle = '#38BDF8'; ctx.font = `800 24px ${FONT_LAT}`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('India Post  ·  IIT Hyderabad  ·  NRSC / ISRO', 386, 530);
+      ctx.fillStyle = '#FBBF24'; ctx.font = `700 21px ${FONT_TE}`;
+      ctx.fillText('ప్రారంభం: 2025 మే 27  ·  Know Your DIGIPIN', 386, 574);
+      ctx.restore();
+
+      // Interactive 4x4 DIGIPIN 16-symbol Grid Card on Right (x=860, y=130, w=880, h=740)
+      drawCardShadow(860, 130, 880, 740, 24, PAL.navy, 0.98);
+      ctx.save();
+      ctx.fillStyle = '#9FB0C7'; ctx.font = `700 21px ${FONT_LAT}`;
+      ctx.textAlign = 'left'; ctx.fillText('DIGIPIN HIERARCHICAL 4×4 GRID (16 SYMBOLS)', 905, 175);
+
+      const gx0 = 960, gy0 = 215, cell = 136;
+      const zPulse = clamp(seg(t, 184.4, 194.0), 0, 1);
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 4; c++) {
+          const cx = gx0 + c * (cell + 14), cy = gy0 + r * (cell + 14);
+          const isTarget = (r === 1 && c === 1); // '3'
+          ctx.fillStyle = isTarget ? PAL.crimson : '#26364D';
+          drawRoundRect(ctx, cx, cy, cell, cell, 14); ctx.fill();
+          if (isTarget) {
+            ctx.strokeStyle = '#FBBF24'; ctx.lineWidth = 4; ctx.stroke();
+          }
+          ctx.fillStyle = PAL.white; ctx.font = `800 44px ${FONT_LAT}`;
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(DIGIPIN_ALPHABET[r][c], cx + cell / 2, cy + cell / 2);
+        }
+      }
+      ctx.fillStyle = '#FBBF24'; ctx.font = `800 28px ${FONT_TE}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('10 అక్షరాల కోడ్ = 4 మీటర్లు × 4 మీటర్ల కచ్చితత్వం!', 1300, 830);
+      ctx.restore();
+    }
+
+    // 9. 5 CORE FEATURES OF DIGIPIN (200.35 - 228.21)
+    else if (t < 228.21) {
+      drawWideBrandAndHUD('CH 9 · ప్రత్యేకతలు', 'DIGIPIN ప్రత్యేకతలు', '5 CORE DESIGN FEATURES', ['O', 'P', 'E', 'N'], '2026', '2026 జనవరిలో నగర సేవలు, అత్యవసర సహాయంలో పైలట్ ప్రయోగాలు!');
+      drawLeftInfoCard(292, 'ఇంటర్నెట్ లేకున్నా పని చేస్తుంది!', 'పేర్లు మారినా స్థానం మారదు — 100% ప్రైవసీ', 'Offline · Open Source · Coast-to-Sea Coverage', PAL.green);
+
+      // 5 Clean Feature Tiles stacked cleanly on right (x=820, w=1000)
+      const feats = [
+        [200.3, '1. Open Source & Offline Ready', 'ఇంటర్నెట్ లేకపోయినా కోడ్ లెక్కిస్తుంది', PAL.teal],
+        [206.5, '2. All India + Maritime Coverage', 'సముద్ర ప్రాంతాలతో సహా దేశమంతా కవర్ చేస్తుంది', '#0284C7'],
+        [210.5, '3. Permanent Physical Anchor', 'వీధులు, భవనాలు మారినా స్థాన కోడ్ మారదు', PAL.amber],
+        [217.2, '4. Zero Personal Information', 'మీ పేరు లేదా వ్యక్తిగత వివరాలు ఏవీ ఉండవు', PAL.green],
+        [220.8, '5. Jan 2026 Live Pilots Started', 'నగర సేవలు & అత్యవసర సహాయంలో ప్రయోగాలు', PAL.crimson],
+      ];
+      feats.forEach(([tOn, enTitle, teSub, col], idx) => {
+        const fa = eo(seg(t, tOn, tOn + 0.7));
+        const fy = 120 + idx * 144;
+        drawCardShadow(820, fy, 1000, 122, 18, PAL.cardBg, fa);
+        ctx.save();
+        ctx.globalAlpha = fa;
+        ctx.fillStyle = col;
+        drawRoundRect(ctx, 820, fy, 12, 122, [18, 0, 0, 18]); ctx.fill();
+        ctx.fillStyle = PAL.ink; ctx.font = `800 28px ${FONT_LAT}`;
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillText(enTitle, 856, fy + 20);
+        ctx.fillStyle = col; ctx.font = `700 24px ${FONT_TE}`;
+        ctx.fillText(teSub, 856, fy + 64);
+        ctx.restore();
+      });
+    }
+
+    // 10. PIN vs DIGIPIN SIDE-BY-SIDE COMPARISON (228.21 - 257.43)
+    else if (t < 257.43) {
+      drawWideBrandAndHUD('CH 10 · పోలిక', 'PIN vs DIGIPIN పోలిక', 'SIDE-BY-SIDE COMPARISON', ['6', 'V', 'S', '1', '0'], 'COMP', 'ప్రస్తుతానికి DIGIPIN అనేది చిరునామాకు తోడుగా వాడే కోడ్ మాత్రమే!');
+      drawLeftInfoCard(292, 'రెండూ కలిసే పని చేస్తాయి!', 'పక్క పక్క ఇళ్లకు ఒకే PIN... కానీ వేరు వేరు DIGIPIN!', 'Companion precision layer over traditional PINs', PAL.navy);
+
+      // Two Comparison Columns on Right (x=800..1860)
+      drawCardShadow(800, 120, 500, 680, 22, PAL.cardBg, 0.98);
+      drawCardShadow(1340, 120, 500, 680, 22, PAL.navy, 0.98);
+      ctx.save();
+      // Left Column: PIN
+      ctx.fillStyle = PAL.crimson; ctx.font = `800 40px ${FONT_LAT}`; ctx.textAlign = 'center';
+      ctx.fillText('PIN CODE (1972)', 1050, 180);
+      ctx.fillStyle = PAL.ink; ctx.font = `700 28px ${FONT_TE}`;
+      ctx.fillText('• 6 అంకెలు మాత్రమే', 1050, 280);
+      ctx.fillText('• పోస్టాఫీసు పరిధి (km²)', 1050, 380);
+      ctx.fillText('• కాలనీ అంతా ఒకే కోడ్', 1050, 480);
+      ctx.fillStyle = PAL.muted; ctx.font = `700 24px ${FONT_TE}`;
+      ctx.fillText('500001', 1050, 640);
+
+      // Right Column: DIGIPIN
+      ctx.fillStyle = '#FBBF24'; ctx.font = `800 40px ${FONT_LAT}`;
+      ctx.fillText('DIGIPIN (2025)', 1590, 180);
+      ctx.fillStyle = PAL.white; ctx.font = `700 28px ${FONT_TE}`;
+      ctx.fillText('• 10 అక్షరాలు + అంకెలు', 1590, 280);
+      ctx.fillText('• 4m × 4m చతురస్రం!', 1590, 380);
+      ctx.fillText('• పక్క ఇళ్లకూ వేరు వేరు', 1590, 480);
+      ctx.fillStyle = '#38BDF8'; ctx.font = `800 26px ${FONT_LAT}`;
+      ctx.fillText('3J2-52M-L8J9', 1590, 640);
+      ctx.restore();
+    }
+
+    // 11. INTERACTIVE ZONE QUIZ GAME (257.43 - 284.65)
+    else if (t < 284.65) {
+      const qPin = t < 267.8 ? ['1', '1', '0', '0', '0', '1'] : t < 272.1 ? ['4', '0', '0', '0', '0', '1'] : t < 276.9 ? ['6', '0', '0', '0', '0', '1'] : ['7', '0', '0', '0', '0', '1'];
+      drawWideBrandAndHUD('CH 11 · క్విజ్ ఆట', 'చిన్న జోన్ ఆట ఆడదాం!', 'GUESS THE POSTAL ZONE', qPin, 'QUIZ', 'మీ PIN మొదటి అంకె & జోన్ కామెంట్‌లో చెప్పండి!');
+      drawLeftInfoCard(292, 'జోన్ చెప్పగలరా?', '110001 · 400001 · 600001 · 700001', 'Drop your own PIN Zone in the comments!', PAL.crimson);
+
+      const quizItems = [
+        [263.8, [77.21, 28.61], '110001  →  జోన్ 1 (ఉత్తరం)', PAL.crimson],
+        [267.8, [72.88, 19.08], '400001  →  జోన్ 4 (పడమర)', PAL.amber],
+        [272.1, [80.27, 13.08], '600001  →  జోన్ 6 (దక్షిణం)', '#0EA5E9'],
+        [276.9, [88.36, 22.57], '700001  →  జోన్ 7 (తూర్పు)', PAL.green],
+      ];
+      quizItems.forEach(([tOn, ll, lbl, col], idx) => {
+        const qa = eo(seg(t, tOn, tOn + 0.5));
+        drawCardShadow(56, 488 + idx * 84, 660, 68, 14, PAL.cardBg, qa);
+        ctx.save(); ctx.globalAlpha = qa;
+        ctx.fillStyle = col; drawRoundRect(ctx, 56, 488 + idx * 84, 10, 68, [14, 0, 0, 14]); ctx.fill();
+        ctx.fillStyle = PAL.ink; ctx.font = `800 26px ${FONT_TE}`;
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, 86, 523 + idx * 84);
+        ctx.restore();
+        drawMapPin(proj, ll, lbl.split('  →  ')[0], lbl.split('  →  ')[1], col, qa, t);
+      });
+    }
+
+    // 12. 1972 -> 2025 EVOLUTION + CTA (284.65 - 308.00)
+    else {
+      drawWideBrandAndHUD('CH 12 · ముగింపు', '1972 నుండి 2025 వరకు!', '50 YEARS OF INDIAN ADDRESSING', ['D', 'O', 'T', 'W', 'H', 'Y'], 'YT', 'Know Your DIGIPIN పేజీలో మీ కోడ్ చూసి కామెంట్ చేయండి!');
+      drawLeftInfoCard(292, 'DotWhyFolio (@dotwhyfolio)', 'ఇలాంటి తెలియని విషయాల కోసం Subscribe & Follow!', 'Comment your Postal Zone & DIGIPIN!', PAL.crimson);
+
+      // Clean 1972 -> 2025 Evolution Bridge Card on left-lower
+      drawCardShadow(56, 488, 660, 174, 18, PAL.navy, 0.98);
+      ctx.save();
+      ctx.fillStyle = '#FBBF24'; ctx.font = `800 22px ${FONT_LAT}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('1972 (6 Digits · 9 Zones)  →  2025 (10 Chars · 4m²)', 386, 548);
+      ctx.fillStyle = '#F8FAFC'; ctx.font = `700 23px ${FONT_TE}`;
+      ctx.fillText('India Post "Know Your DIGIPIN" లో మీ కోడ్ చూడండి!', 386, 612);
+      ctx.restore();
+
+      drawMapPin(proj, [78.48, 17.38], 'మీ ఇంటి ముందు 4m × 4m!', 'Know Your DIGIPIN', PAL.teal, 1, t);
+    }
+
+    drawWideSubtitle(t);
+  };
+
+  window.TEXTS = function(t) {
+    const c = (window.CUES || []).find(q => t >= q.t0 && t <= q.t1);
+    return { t: Number(t.toFixed(2)), subtitle: c ? c.text : '' };
+  };
+
+  Promise.resolve(document.fonts && document.fonts.ready).then(() => {
+    window.render(0);
+    window.READY = true;
+  });
+})();
+</script>
+</body>
+</html>

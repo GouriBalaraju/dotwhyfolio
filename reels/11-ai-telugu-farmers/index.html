@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>DotWhyFolio | Reel 11 - How AI Helps Telugu Farmers</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #F2EEE5;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  .stage { position: relative; width: 100%; height: 100%; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/",
+    "lemo/lib": "/core/lib.js"
+  }
+}
+</script>
+</head>
+<body>
+<div class="stage">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <canvas id="hud" width="1080" height="1920"></canvas>
+</div>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./assets/curio_ui.js"></script>
+<script src="./assets/cues.js"></script>
+<script type="module">
+import { clamp, lerp, seg, ss } from 'lemo/lib';
+import { initFarmWorld } from './assets/farm_3d.js';
+
+const UI = window.CurioUI;
+const {
+  W, H, PAL, FONT_TE, FONT_LAT,
+  evalCam, makeProjector, drawMap,
+  drawRoundRect, drawShadowCard, drawSplitFlapHUD,
+  drawInfoCard, drawSubtitlePill, drawBrandBadge
+} = UI;
+
+// 109.41s voiceover + ~1.59s outro hold
+window.DUR = 111.0;
+
+window.EV = [
+  { t: 0.25,   type: 'flip' },   // Hook: Zero Sensors -> +66K
+  { t: 9.20,   type: 'whoosh' }, // 2D Atlas -> 3D Farmland Reveal
+  { t: 14.86,  type: 'ding' },   // Beat 1: ICRISAT + Microsoft SMS
+  { t: 31.66,  type: 'whoosh' }, // Kurnool Groundnut +10-30%
+  { t: 41.51,  type: 'thump' },  // Beat 2a: Khammam 1-Hr Soil Test Probe
+  { t: 59.24,  type: 'whoosh' }, // Beat 2b: Chili Leaf Photo Scan
+  { t: 68.36,  type: 'flip' },   // Beat 3: AI Chili Quality Grading Conveyor
+  { t: 75.11,  type: 'ding' },   // Saagu Baagu Scorecard (+8%, +21%, +66K)
+  { t: 87.12,  type: 'whoosh' }, // Beat 4: Bhashini + Kisan e-Mitra Voice AI
+  { t: 100.80, type: 'ding' },   // Outro 4-Pillar Summary & Comment AGRI CTA
+];
+
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const hud = hudCanvas.getContext('2d');
+
+const world = initFarmWorld(glCanvas);
+
+// 2D Atlas Camera Keyframes using CurioUI spanLon schema (lon FIRST in proj)
+const CAM_KEYS = [
+  { t: 0.0,  lat: 19.5, lon: 79.0, spanLon: 34.0 },
+  { t: 4.0,  lat: 16.9, lon: 79.0, spanLon: 13.5 },
+  { t: 8.5,  lat: 16.8, lon: 79.1, spanLon: 8.5  },
+  { t: 11.0, lat: 16.8, lon: 79.1, spanLon: 7.2  },
+];
+
+function drawPill(ctx, cx, y, text, bg, fg = '#FFFDF7', font = `700 22px ${FONT_LAT}`, padX = 28, h = 44) {
+  ctx.save();
+  ctx.font = font;
+  const tw = ctx.measureText(text).width;
+  const w = tw + padX * 2;
+  drawRoundRect(ctx, cx - w / 2, y, w, h, h / 2);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.fillStyle = fg;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, cx, y + h / 2 + 1);
+  ctx.restore();
+}
+
+function drawBorderedCard(ctx, x, y, w, h, r, bg = PAL.cardBg, borderColor = null, alpha = 1) {
+  drawShadowCard(ctx, x, y, w, h, r, bg, alpha);
+  if (borderColor) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    drawRoundRect(ctx, x, y, w, h, r);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = borderColor;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawPinTag(ctx, px, py, te, en, accent = PAL.crimson, alpha = 1) {
+  if (alpha <= 0.02) return;
+  if (px < 40 || px > W - 40 || py < 340 || py > 1200) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  ctx.font = `800 24px ${FONT_TE}`;
+  const wTe = ctx.measureText(te).width;
+  ctx.font = `700 18px ${FONT_LAT}`;
+  const wEn = ctx.measureText(en).width;
+  const bw = Math.max(wTe, wEn) + 48;
+  const bh = 78;
+
+  ctx.beginPath();
+  ctx.arc(px, py, 7, 0, Math.PI * 2);
+  ctx.fillStyle = accent;
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#FFFDF7';
+  ctx.stroke();
+
+  const bx = clamp(px - bw / 2, 42, W - bw - 42);
+  const by = py > 480 ? py - bh - 20 : py + 20;
+
+  ctx.beginPath();
+  ctx.moveTo(px, py);
+  ctx.lineTo(clamp(px, bx + 20, bx + bw - 20), by + (py > 480 ? bh : 0));
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  drawBorderedCard(ctx, bx, by, bw, bh, 14, 'rgba(255,252,245,0.96)', accent, alpha);
+
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `800 24px ${FONT_TE}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(te, bx + bw / 2, by + 30);
+
+  ctx.fillStyle = accent;
+  ctx.font = `700 17px ${FONT_LAT}`;
+  ctx.fillText(en, bx + bw / 2, by + 62);
+  ctx.restore();
+}
+
+function spring(x) {
+  const u = clamp(x, 0, 1);
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  return 1 - Math.exp(-7.5 * u) * Math.cos(10.5 * u);
+}
+
+// ------------------------------------------------------------------
+// 2D FEATURE OVERLAYS (Strictly inside y = 346 .. 1240)
+// ------------------------------------------------------------------
+function drawSowingSmsOverlay(ctx, t) {
+  const a = ss(seg(t, 15.0, 16.2)) * (1 - ss(seg(t, 28.5, 29.5)));
+  if (a <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+
+  const bx = 54, by = 354, bw = W - 108, bh = 520;
+  drawBorderedCard(ctx, bx, by, bw, bh, 22, 'rgba(255,253,247,0.96)', '#16803C', a);
+  drawPill(ctx, W / 2, by + 22, 'ICRISAT + MICROSOFT · ZERO SENSOR SOWING AI', '#16803C', '#FFFDF7', `700 18px ${FONT_LAT}`, 22, 34);
+
+  // 3-Step Pipeline
+  const steps = [
+    { lbl: 'CLIMATE DATA', val: '30 YRS', c: '#0284C7' },
+    { lbl: 'SOIL INDEX', val: 'MAI CHECK', c: '#D97706' },
+    { lbl: 'TELUGU ALERT', val: 'BASIC SMS', c: '#16803C' }
+  ];
+  const sw = 278, gap = 22;
+  const sx = W / 2 - (3 * sw + 2 * gap) / 2;
+  steps.forEach((st, i) => {
+    const cx = sx + i * (sw + gap);
+    const cy = by + 84;
+    const rev = ss(seg(t, 16.5 + i * 2.2, 18.0 + i * 2.2));
+    ctx.save();
+    ctx.globalAlpha = a * Math.max(0.3, rev);
+    drawRoundRect(ctx, cx, cy, sw, 146, 16);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = st.c;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = PAL.muted;
+    ctx.font = `800 17px ${FONT_LAT}`;
+    ctx.fillText(st.lbl, cx + sw / 2, cy + 52);
+
+    ctx.fillStyle = st.c;
+    ctx.font = `900 30px ${FONT_LAT}`;
+    ctx.fillText(st.val, cx + sw / 2, cy + 106);
+
+    if (i < 2) {
+      ctx.fillStyle = PAL.ink;
+      ctx.font = `800 24px ${FONT_LAT}`;
+      ctx.fillText('→', cx + sw + gap / 2, cy + 80);
+    }
+    ctx.restore();
+  });
+
+  // Simulated Basic Feature-Phone SMS Box
+  const smsA = ss(seg(t, 19.5, 21.2));
+  ctx.save();
+  ctx.globalAlpha = a * smsA;
+  const mx = bx + 54, my = by + 266, mw = bw - 108, mh = 216;
+  drawShadowCard(ctx, mx, my, mw, mh, 18, '#1E2B3E', a * smsA);
+  drawRoundRect(ctx, mx + 22, my + 20, mw - 44, 176, 12);
+  ctx.fillStyle = '#ECFDF5';
+  ctx.fill();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#047857';
+  ctx.font = `800 18px ${FONT_LAT}`;
+  ctx.fillText('SMS · TELUGU SOWING ALERT (NO SMARTPHONE NEEDED)', mx + 44, my + 54);
+
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `800 30px ${FONT_TE}`;
+  ctx.fillText('"ఈ వారం విత్తనాలు వేయడానికి', mx + 44, my + 108);
+  ctx.fillText('నేలలో సరైన తేమ ఉంది!"', mx + 44, my + 152);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawFarmTelemetryStrip(ctx, t) {
+  // Active during pure 3D Soil Probe + Leaf Scan beats (41.5..67.5s)
+  const a = ss(seg(t, 41.5, 42.8)) * (1 - ss(seg(t, 66.8, 67.8)));
+  if (a <= 0.02) return;
+
+  const s = spring(seg(t, 41.5, 43.2));
+  const items = [
+    { lbl: 'SAAGU BAAGU', val: '7,000 FARMERS', col: '#0284C7', active: true },
+    { lbl: 'SOIL TEST', val: '< 1 HOUR', col: '#0D9488', active: t >= 53.5 },
+    { lbl: 'PESTICIDE', val: '-9% COST', col: '#16803C', active: t >= 59.5 }
+  ];
+  const bw = 312, gap = 22, y = 1138;
+  const startX = (W - (bw * 3 + gap * 2)) / 2;
+  ctx.save();
+  items.forEach((it, i) => {
+    const x = startX + i * (bw + gap);
+    ctx.save();
+    ctx.globalAlpha = a * clamp(s, 0.05, 1) * (it.active ? 1.0 : 0.38);
+    drawShadowCard(ctx, x, y, bw, 98, 18, 'rgba(18, 28, 42, 0.92)', 1);
+    drawRoundRect(ctx, x, y, bw, 98, 18);
+    ctx.strokeStyle = it.active ? it.col : 'rgba(148,163,184,0.3)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = `700 14px ${FONT_LAT}`;
+    ctx.fillText(it.lbl, x + bw / 2, y + 34);
+    ctx.fillStyle = it.active ? '#FFFFFF' : '#94A3B8';
+    ctx.font = `900 26px ${FONT_LAT}`;
+    ctx.fillText(it.val, x + bw / 2, y + 74);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+function drawSaaguBaaguScorecard(ctx, t) {
+  const a = ss(seg(t, 75.0, 76.2)) * (1 - ss(seg(t, 86.2, 87.2)));
+  if (a <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+
+  ctx.fillStyle = 'rgba(242, 238, 229, 0.90)';
+  ctx.fillRect(0, 346, W, 940);
+
+  const cx = 58, cy = 372, cw = W - 116, ch = 640;
+  drawBorderedCard(ctx, cx, cy, cw, ch, 24, '#FFFDF7', PAL.crimson, a);
+  drawPill(ctx, W / 2, cy + 26, 'KHAMMAM SAAGU BAAGU · VERIFIED AI IMPACT', PAL.crimson, '#FFFDF7', `700 18px ${FONT_LAT}`, 22, 34);
+
+  const metrics = [
+    { te: 'పంట అమ్మకం ధర (AI గ్రేడింగ్)', val: '+8% PRICE', frac: 0.38, c: '#D97706', t0: 75.2 },
+    { te: 'మిర్చి దిగుబడి (Yield per Acre)', val: '+21% YIELD', frac: 0.62, c: '#16803C', t0: 78.2 },
+    { te: 'అదనపు ఆదాయం (Extra / Acre)', val: '+₹66,000+', frac: 0.95, c: '#DC2626', t0: 81.0 },
+    { te: 'పురుగు మందుల ఖర్చు తగ్గుదల', val: '-9% COST', frac: 0.45, c: '#0284C7', t0: 82.0 }
+  ];
+
+  metrics.forEach((m, i) => {
+    const ry = cy + 114 + i * 124;
+    const rev = ss(seg(t, m.t0, m.t0 + 2.2));
+    ctx.textAlign = 'left';
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `800 26px ${FONT_TE}`;
+    ctx.fillText(m.te, cx + 44, ry);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = m.c;
+    ctx.font = `900 28px ${FONT_LAT}`;
+    ctx.fillText(m.val, cx + cw - 44, ry);
+
+    drawRoundRect(ctx, cx + 44, ry + 18, cw - 88, 30, 10);
+    ctx.fillStyle = '#E2E8F0';
+    ctx.fill();
+    drawRoundRect(ctx, cx + 44, ry + 18, (cw - 88) * m.frac * Math.max(0.12, rev), 30, 10);
+    ctx.fillStyle = m.c;
+    ctx.fill();
+  });
+
+  ctx.restore();
+}
+
+function drawVoiceAiOverlay(ctx, t) {
+  const a = ss(seg(t, 87.2, 88.4)) * (1 - ss(seg(t, 99.8, 100.8)));
+  if (a <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+
+  const bx = 54, by = 368, bw = W - 108, bh = 520;
+  drawBorderedCard(ctx, bx, by, bw, bh, 24, 'rgba(255,253,247,0.96)', '#1D4ED8', a);
+  drawPill(ctx, W / 2, by + 24, 'KISAN E-MITRA + BHASHINI · TELUGU VOICE AI', '#1E3A8A', '#FFFDF7', `700 18px ${FONT_LAT}`, 22, 34);
+
+  // Farmer Question Bubble (Left)
+  drawShadowCard(ctx, bx + 44, by + 98, bw - 180, 104, 18, '#DBEAFE', a);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#1E3A8A';
+  ctx.font = `800 16px ${FONT_LAT}`;
+  ctx.fillText('FARMER SPEAKS (NO TYPING)', bx + 70, by + 132);
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `800 28px ${FONT_TE}`;
+  ctx.fillText('"మా పంటకు ఏ ఎరువు వేయాలి?"', bx + 70, by + 174);
+
+  // Animated Audio Waveform Center
+  const wy = by + 258;
+  for (let i = 0; i < 24; i++) {
+    const barX = bx + 120 + i * 32;
+    const h = 16 + Math.abs(Math.sin(t * 7.5 + i * 0.65)) * 54;
+    drawRoundRect(ctx, barX, wy - h / 2, 14, h, 7);
+    ctx.fillStyle = i % 2 === 0 ? '#2563EB' : '#0D9488';
+    ctx.fill();
+  }
+
+  // AI Voice Reply Bubble (Right)
+  const repA = ss(seg(t, 92.5, 94.2));
+  ctx.save();
+  ctx.globalAlpha = a * Math.max(0.35, repA);
+  drawShadowCard(ctx, bx + 136, by + 334, bw - 180, 128, 18, '#DCFCE7', a * Math.max(0.35, repA));
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#166534';
+  ctx.font = `800 16px ${FONT_LAT}`;
+  ctx.fillText('BHASHINI + KISAN E-MITRA VOICE REPLY', bx + 162, by + 370);
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `800 26px ${FONT_TE}`;
+  ctx.fillText('"తెలుగులోనే సమాధానం సిద్ధంగా ఉంది!"', bx + 162, by + 414);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawFourPillarOutroStrip(ctx, t) {
+  const a = ss(seg(t, 100.8, 102.0));
+  if (a <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+
+  ctx.fillStyle = 'rgba(242, 238, 229, 0.92)';
+  ctx.fillRect(0, 346, W, 940);
+
+  drawBorderedCard(ctx, 54, 368, W - 108, 790, 24, '#FFFDF7', PAL.ink, a);
+  drawPill(ctx, W / 2, 392, '4 SIMPLE WAYS AI HELPS TELUGU FARMERS', PAL.ink, '#FFFDF7', `700 18px ${FONT_LAT}`, 24, 34);
+
+  const pillars = [
+    { tag: '01 · SMS SOWING', loc: 'KURNOOL · ICRISAT', te: 'విత్తే టైమ్ మెసేజ్ (+30% దిగుబడి)', en: 'Works on Basic Keypad Phones', c: '#16803C' },
+    { tag: '02 · SOIL & PEST', loc: 'KHAMMAM · SAAGU BAAGU', te: 'గంటలో మట్టి పరీక్ష & ఆకు ఫోటో స్కాన్', en: 'Pesticide Cost Cut by 9%', c: '#0284C7' },
+    { tag: '03 · AI GRADING', loc: '7,000 CHILI FARMERS', te: 'గ్రేడింగ్ తో ఎకరాకు +₹66,000 లాభం', en: '+8% Price & +21% Yield Boost', c: '#DC2626' },
+    { tag: '04 · VOICE AI', loc: 'KISAN E-MITRA · BHASHINI', te: 'తెలుగులో మాట్లాడితే తెలుగులో జవాబు', en: 'Zero Typing Required', c: '#D97706', active: true }
+  ];
+
+  pillars.forEach((p, i) => {
+    const ry = 454 + i * 168;
+    const rev = ss(seg(t, 100.8 + i * 0.75, 101.6 + i * 0.75));
+    ctx.save();
+    ctx.globalAlpha = a * Math.max(0.32, rev);
+    drawRoundRect(ctx, 88, ry, W - 176, 146, 16);
+    ctx.fillStyle = p.active ? '#FEF3C7' : '#FAF7F0';
+    ctx.fill();
+    ctx.lineWidth = p.active ? 3.5 : 2;
+    ctx.strokeStyle = p.c;
+    ctx.stroke();
+
+    drawRoundRect(ctx, 112, ry + 18, 210, 32, 8);
+    ctx.fillStyle = p.c;
+    ctx.fill();
+    ctx.fillStyle = '#FFFDF7';
+    ctx.font = `800 16px ${FONT_LAT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(p.tag, 217, ry + 40);
+
+    ctx.fillStyle = PAL.muted;
+    ctx.font = `700 15px ${FONT_LAT}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(p.loc, W - 112, ry + 40);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `800 28px ${FONT_TE}`;
+    ctx.fillText(p.te, 112, ry + 92);
+
+    ctx.fillStyle = p.c;
+    ctx.font = `700 18px ${FONT_LAT}`;
+    ctx.fillText(p.en, 112, ry + 124);
+    ctx.restore();
+  });
+
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------
+// MAIN FRAME RENDER LOOP
+// ------------------------------------------------------------------
+function render(t) {
+  world.update(t);
+  hud.clearRect(0, 0, W, H);
+
+  // Beat 0 (0..10.5s): CurioUI Cream Parchment Atlas highlighting Telangana & Andhra Pradesh
+  const mapAlpha = t < 8.5 ? 1 : clamp(1 - (t - 8.5) / 2.0, 0, 1);
+  if (mapAlpha > 0.01) {
+    hud.save();
+    hud.globalAlpha = mapAlpha;
+    hud.fillStyle = PAL.ocean;
+    hud.fillRect(0, 0, W, H);
+
+    const cam = evalCam(CAM_KEYS, t);
+    const proj = makeProjector(cam, 0.49);
+    drawMap(hud, proj, {
+      highlightIds: ['IND'],
+      showStates: true,
+      highlightState: 'Telangana'
+    });
+
+    // Also softly tint Andhra Pradesh so both Telugu states glow together
+    for (const st of (window.INDIA_STATES || [])) {
+      if (st.name === 'Andhra Pradesh') {
+        hud.save();
+        hud.beginPath();
+        for (const ring of st.polys) {
+          for (let i = 0; i < ring.length; i++) {
+            const [px, py] = proj(ring[i][0], ring[i][1]);
+            if (i === 0) hud.moveTo(px, py); else hud.lineTo(px, py);
+          }
+          hud.closePath();
+        }
+        hud.fillStyle = '#DFD7BF';
+        hud.fill();
+        hud.strokeStyle = '#7B7364';
+        hud.lineWidth = 2.2;
+        hud.setLineDash([10, 7]);
+        hud.stroke();
+        hud.restore();
+      }
+    }
+
+    // 3 Verified Location Pins (lon FIRST, lat SECOND!)
+    const pins = [
+      { lon: 80.1514, lat: 17.2473, lbl: 'KHAMMAM', c: PAL.crimson },
+      { lon: 78.2751, lat: 17.5115, lbl: 'ICRISAT HYD', c: '#0284C7' },
+      { lon: 78.0360, lat: 15.8288, lbl: 'KURNOOL', c: '#16803C' }
+    ];
+    const pulse = (t * 0.95) % 1;
+    pins.forEach((p) => {
+      const pt = proj(p.lon, p.lat);
+      hud.beginPath();
+      hud.arc(pt[0], pt[1], 14 + pulse * 38, 0, Math.PI * 2);
+      hud.strokeStyle = p.c;
+      hud.globalAlpha = mapAlpha * (0.75 * (1 - pulse));
+      hud.lineWidth = 3.5;
+      hud.stroke();
+
+      hud.globalAlpha = mapAlpha;
+      hud.beginPath();
+      hud.arc(pt[0], pt[1], 10, 0, Math.PI * 2);
+      hud.fillStyle = p.c;
+      hud.fill();
+      hud.lineWidth = 3;
+      hud.strokeStyle = '#FFFDF7';
+      hud.stroke();
+
+      const ty = clamp(pt[1] - 58, 354, 1180);
+      drawPill(hud, pt[0], ty, p.lbl, p.c, '#FFFDF7', `800 17px ${FONT_LAT}`, 18, 32);
+    });
+
+    hud.restore();
+  }
+
+  // Top Brand Badge + Dynamic SplitFlap HUD (max 4-5 tiles)
+  drawBrandBadge(hud, 'AGRI · TELUGU');
+
+  if (t < 14.3) {
+    drawSplitFlapHUD(hud, 'తెలుగు రైతులు + AI', 'ZERO SENSORS NEEDED', ['+', '6', '6', 'K'], '₹/AC', 'SIMPLE PHONE TO PROFIT');
+  } else if (t < 41.2) {
+    drawSplitFlapHUD(hud, 'విత్తే సమయం SMS', 'ICRISAT · MICROSOFT', ['+', '3', '0', '%'], 'YLD', '30 YEARS WEATHER DATA');
+  } else if (t < 68.0) {
+    drawSplitFlapHUD(hud, 'ఖమ్మం సాగు బాగు', '7,000 CHILI FARMERS', ['0', '1', ' ', 'H', 'R'], 'SOIL', 'PESTICIDE COST -9%');
+  } else if (t < 86.8) {
+    drawSplitFlapHUD(hud, 'AI క్వాలిటీ గ్రేడింగ్', 'CHILI COLOR & SIZE', ['+', '2', '1', '%'], 'YLD', '+8% PRICE · +₹66K/AC');
+  } else if (t < 100.5) {
+    drawSplitFlapHUD(hud, 'తెలుగు వాయిస్ AI', 'KISAN E-MITRA', ['V', 'O', 'I', 'C', 'E'], 'TE', 'BHASHINI · ZERO TYPING');
+  } else {
+    drawSplitFlapHUD(hud, 'కామెంట్ చేయండి!', 'DOTWHYFOLIO', ['A', 'G', 'R', 'I'], '?', 'COMMENT AGRI · FOLLOW');
+  }
+
+  // 2D Feature Overlays (y = 346 .. 1240)
+  drawSowingSmsOverlay(hud, t);
+  drawFarmTelemetryStrip(hud, t);
+  drawSaaguBaaguScorecard(hud, t);
+  drawVoiceAiOverlay(hud, t);
+  drawFourPillarOutroStrip(hud, t);
+
+  // 3D-Projected Pin Tags inside active 3D shots
+  const hidePins = t < 9.5 || (t >= 15.0 && t <= 29.0) || (t >= 75.0 && t <= 111.0);
+  if (!hidePins) {
+    if (t >= 29.2 && t <= 41.0) {
+      const pSeed = world.project(0.0, 1.2, -1.0);
+      if (pSeed) drawPinTag(hud, pSeed[0], pSeed[1], 'కర్నూలు వేరుశనగ (+30% దిగుబడి)', 'NO SMARTPHONE · TELUGU SMS ALERT', '#16803C', ss(seg(t, 30.0, 32.0)));
+    }
+    if (t >= 41.8 && t <= 53.3) {
+      const pSoil = world.project(-4.5, 1.35, 0.25);
+      if (pSoil) drawPinTag(hud, pSoil[0], pSoil[1], 'గంటలోనే మట్టి రిపోర్ట్!', 'RAPID ML SOIL TESTING · KHAMMAM', '#0284C7', ss(seg(t, 43.0, 45.0)));
+    }
+    if (t >= 54.0 && t <= 67.6) {
+      const pLeaf = world.project(4.5, 1.45, 0.4);
+      if (pLeaf) drawPinTag(hud, pLeaf[0], pLeaf[1], 'ఆకు ఫోటో -> తెగులు గుర్తింపు', '9% LESS PESTICIDE SPENDING', '#10B981', ss(seg(t, 56.0, 58.5)));
+    }
+    if (t >= 68.2 && t <= 74.8) {
+      const pGrade = world.project(0.0, 2.35, -11.5);
+      if (pGrade) drawPinTag(hud, pGrade[0], pGrade[1], 'AI కెమెరా గ్రేడింగ్ (+8% ధర)', 'CHILI COLOR & SIZE SORTING', '#DC2626', ss(seg(t, 69.0, 71.0)));
+    }
+  }
+
+  // Bottom CurioUI Info Card (y = H - 255)
+  const cardY = H - 255;
+  if (t < 14.3) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'సెన్సార్లు లేకున్నా +₹66,000!', 'ఫోన్ మెసేజ్ తోనే తెలుగు రైతులకు అదనపు ఆదాయం', 'No Expensive Field Sensors Required', '#16803C', 1);
+  } else if (t < 41.2) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'విత్తే టైమ్ -> తెలుగు SMS!', 'హైదరాబాద్ ICRISAT & మైక్రోసాఫ్ట్: కర్నూలులో +30% దిగుబడి', '30-Year Rain Model · Basic Keypad Phone SMS', '#0284C7', 1);
+  } else if (t < 68.0) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'గంటలో మట్టి పరీక్ష & స్కాన్!', 'ఖమ్మం 7,000 మిర్చి రైతులు: పురుగు మందు ఖర్చు -9%', 'Saagu Baagu Pilot · Khammam, Telangana', '#0D9488', 1);
+  } else if (t < 86.8) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'AI గ్రేడింగ్ -> +₹66,000 లాభం!', 'మిర్చి సైజ్, రంగు లెక్కతో +8% ధర & +21% దిగుబడి', 'Computer-Vision Crop Grading · Khammam', PAL.crimson, 1);
+  } else if (t < 100.5) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'తెలుగులో మాట్లాడండి చాలు!', 'కిసాన్ ఈ-మిత్ర + భాషిణి AI తో తెలుగులోనే సమాధానం', 'Voice-to-Voice Support · Zero Typing', '#1D4ED8', 1);
+  } else {
+    drawInfoCard(hud, 54, cardY, W - 108, '"AGRI" అని కామెంట్ చేయండి!', 'మరిన్ని లోకల్ టెక్ కథనాల కోసం @dotwhyfolio ఫాలో అవ్వండి', 'Comment AGRI · Follow @dotwhyfolio', '#D97706', 1);
+  }
+
+  // Subtitle Pill at y = 1365
+  drawSubtitlePill(hud, t, window.CUES);
+}
+
+window.render = render;
+render(0);
+window.READY = true;
+</script>
+</body>
+</html>

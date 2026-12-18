@@ -1,0 +1,769 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face { font-family: 'Ramabhadra'; src: url('assets/fonts/Ramabhadra-Regular.ttf') format('truetype'); }
+  @font-face { font-family: 'NotoSansTelugu'; src: url('assets/fonts/NotoSansTelugu.ttf') format('truetype'); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1920px; overflow: hidden; background: #0B0F17; }
+  canvas { position: absolute; inset: 0; width: 1080px; height: 1920px; display: block; }
+</style>
+</head>
+<body>
+<canvas id="gl" width="1080" height="1920"></canvas>
+<canvas id="hud" width="1080" height="1920"></canvas>
+
+<script src="assets/india_states.js"></script>
+<script src="assets/dances_data.js"></script>
+
+<script type="module">
+import * as THREE from '/node_modules/three/build/three.module.min.js';
+
+const W = 1080, H = 1920;
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const ctx = hudCanvas.getContext('2d');
+
+const INTRO_DUR = 3.50;
+const STATE_DUR = 2.55;
+const TOUR_END = INTRO_DUR + window.STATE_DANCES.length * STATE_DUR; // 74.90s
+window.DUR = 80.0;
+window.READY = false;
+
+// Audio sync events for mix.py
+window.EV = [];
+window.STATE_DANCES.forEach((d, i) => {
+  const t0 = +(INTRO_DUR + i * STATE_DUR).toFixed(3);
+  if (i > 0) window.EV.push({ t: +(t0 - 0.14).toFixed(3), type: 'whoosh' });
+  window.EV.push({ t: t0, type: 'thump' });
+  window.EV.push({ t: +(t0 + 0.08).toFixed(3), type: 'pop' });
+});
+window.EV.push({ t: +(TOUR_END - 0.15).toFixed(3), type: 'whoosh' });
+window.EV.push({ t: +TOUR_END.toFixed(3), type: 'ding' });
+
+// --- Coordinate Projection (India center 82.5E, 22.0N) ---
+const IND_LON = 82.5, IND_LAT = 22.0;
+const COS_LAT = Math.cos(IND_LAT * Math.PI / 180);
+const MAP_SCALE = 0.85;
+function lonLatToXZ(lon, lat) {
+  return [
+    (lon - IND_LON) * COS_LAT * MAP_SCALE,
+    -(lat - IND_LAT) * MAP_SCALE,
+  ];
+}
+
+// --- Load all 28 dancer cutout PNGs ---
+const dancerImgs = {};
+const imgPromises = window.STATE_DANCES.map(d => new Promise(resolve => {
+  const img = new Image();
+  img.onload = () => { dancerImgs[d.id] = img; resolve(); };
+  img.onerror = () => { console.warn('Missing dancer img:', d.id); resolve(); };
+  img.src = `assets/dancers/${d.id}.png`;
+}));
+
+// --- Procedural Topographic Relief & Neon-Glow India Base Texture ---
+function buildTerrainTextures() {
+  const S = 1024;
+  const mapC = document.createElement('canvas');
+  mapC.width = S; mapC.height = S;
+  const mctx = mapC.getContext('2d');
+
+  const bumpC = document.createElement('canvas');
+  bumpC.width = S; bumpC.height = S;
+  const bctx = bumpC.getContext('2d');
+
+  const reliefC = document.createElement('canvas');
+  reliefC.width = S; reliefC.height = S;
+  const rctx = reliefC.getContext('2d');
+
+  const HALF = 23.0;
+  function xzToPx(x, z) {
+    return [((x + HALF) / (2 * HALF)) * S, ((z + HALF) / (2 * HALF)) * S];
+  }
+
+  function hash(ix, iy) {
+    const n = Math.sin(ix * 127.1 + iy * 311.7) * 43758.5453123;
+    return n - Math.floor(n);
+  }
+  function vnoise(x, y) {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    const fx = x - ix, fy = y - iy;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    const a = hash(ix, iy), b = hash(ix + 1, iy);
+    const c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  }
+  function fbm(x, y) {
+    let v = 0, amp = 0.5;
+    for (let o = 0; o < 3; o++) {
+      v += amp * vnoise(x, y);
+      x *= 2.13; y *= 2.13; amp *= 0.5;
+    }
+    return v;
+  }
+
+  // Pass 1: compute heightfield once into Float32Array (< 200ms)
+  const elevBuf = new Float32Array(S * S);
+  for (let py = 0; py < S; py++) {
+    const z = (py / S) * (2 * HALF) - HALF;
+    const lat = IND_LAT - z / MAP_SCALE;
+    const row = py * S;
+    for (let px = 0; px < S; px++) {
+      const x = (px / S) * (2 * HALF) - HALF;
+      const lon = IND_LON + x / (COS_LAT * MAP_SCALE);
+
+      const himCenter = 31.8 - 0.18 * (lon - 78.0) - 0.015 * Math.pow(lon - 82.0, 2);
+      const himDist = Math.abs(lat - himCenter);
+      const himRidge = Math.exp(-(himDist * himDist) / 4.2) * (lon > 72 && lon < 97 ? 1.0 : 0.3);
+      const tibet = lat > himCenter ? Math.min(1, (lat - himCenter) / 3.0) * 0.48 : 0.0;
+
+      const ghatsDist = Math.abs(lon - (74.2 + (18.0 - lat) * 0.22));
+      const ghats = (lat > 8.5 && lat < 20.5) ? Math.exp(-(ghatsDist * ghatsDist) / 1.2) * 0.35 : 0;
+
+      const detail = fbm(px * 0.036, py * 0.036);
+      const fine = vnoise(px * 0.14, py * 0.14) * 0.28;
+      elevBuf[row + px] = Math.min(1, detail * 0.50 + fine * 0.32 + himRidge * 0.56 + tibet + ghats);
+    }
+  }
+
+  // Pass 2: fast finite-difference hillshading into ImageData
+  const bImg = bctx.createImageData(S, S);
+  const mImg = mctx.createImageData(S, S);
+  const rImg = rctx.createImageData(S, S);
+  const bd = bImg.data, md = mImg.data, rd = rImg.data;
+  for (let py = 0; py < S; py++) {
+    const row = py * S;
+    const rowD = Math.min(S - 1, py + 1) * S;
+    for (let px = 0; px < S; px++) {
+      const elev = elevBuf[row + px];
+      const eR = elevBuf[row + Math.min(S - 1, px + 1)];
+      const eD = elevBuf[rowD + px];
+      const shade = Math.max(0.30, Math.min(1.30, 0.80 + (elev - eR) * 5.2 + (elev - eD) * 5.2));
+
+      const bVal = Math.round(elev * 255);
+      const idx = (row + px) * 4;
+      bd[idx] = bVal; bd[idx + 1] = bVal; bd[idx + 2] = bVal; bd[idx + 3] = 255;
+
+      const baseLum = Math.round((40 + elev * 96) * shade);
+      md[idx]     = Math.min(255, Math.round(baseLum * 0.96));
+      md[idx + 1] = Math.min(255, Math.round(baseLum * 0.98));
+      md[idx + 2] = Math.min(255, Math.round(baseLum * 1.05));
+      md[idx + 3] = 255;
+
+      const rLum = Math.max(158, Math.min(255, Math.round(188 + (elev - 0.42) * 85 + (shade - 0.82) * 95)));
+      rd[idx] = rLum; rd[idx + 1] = rLum; rd[idx + 2] = rLum; rd[idx + 3] = 255;
+    }
+  }
+  bctx.putImageData(bImg, 0, 0);
+  mctx.putImageData(mImg, 0, 0);
+  rctx.putImageData(rImg, 0, 0);
+
+  // Darken ocean areas subtly & apply luminous multi-color gradient inside India polygons
+  mctx.save();
+  // Clip to all 36 India polygons
+  mctx.beginPath();
+  window.INDIA_STATES.forEach(st => {
+    st.polys.forEach(ring => {
+      if (ring.length < 3) return;
+      ring.forEach(([lon, lat], idx) => {
+        const [x, z] = lonLatToXZ(lon, lat);
+        const [px, py] = xzToPx(x, z);
+        if (idx === 0) mctx.moveTo(px, py);
+        else mctx.lineTo(px, py);
+      });
+      mctx.closePath();
+    });
+  });
+
+  // Outer multi-color neon glow around India perimeter
+  const neonGrad = mctx.createLinearGradient(S * 0.2, S * 0.15, S * 0.85, S * 0.85);
+  neonGrad.addColorStop(0.00, '#FF4D8D');
+  neonGrad.addColorStop(0.28, '#F97316');
+  neonGrad.addColorStop(0.55, '#FACC15');
+  neonGrad.addColorStop(0.78, '#2DD4BF');
+  neonGrad.addColorStop(1.00, '#38BDF8');
+
+  mctx.save();
+  mctx.lineJoin = 'round';
+  mctx.lineCap = 'round';
+  mctx.shadowColor = '#FF4D8D';
+  mctx.shadowBlur = 24;
+  mctx.lineWidth = 7;
+  mctx.strokeStyle = neonGrad;
+  mctx.stroke();
+  mctx.shadowColor = '#38BDF8';
+  mctx.shadowBlur = 14;
+  mctx.lineWidth = 3.5;
+  mctx.stroke();
+  mctx.restore();
+
+  // Inside India: rich glowing multi-color gradient overlay (blended with relief)
+  mctx.clip();
+  const indGrad = mctx.createLinearGradient(S * 0.25, S * 0.18, S * 0.82, S * 0.82);
+  indGrad.addColorStop(0.00, 'rgba(225, 29, 72, 0.56)');
+  indGrad.addColorStop(0.32, 'rgba(217, 70, 239, 0.50)');
+  indGrad.addColorStop(0.58, 'rgba(249, 115, 22, 0.48)');
+  indGrad.addColorStop(0.82, 'rgba(20, 184, 166, 0.54)');
+  indGrad.addColorStop(1.00, 'rgba(56, 189, 248, 0.56)');
+  mctx.globalCompositeOperation = 'screen';
+  mctx.fillStyle = indGrad;
+  mctx.fillRect(0, 0, S, S);
+  mctx.restore();
+
+  // Subtle dark vignette around oceans (south-west & south-east corners)
+  const vig = mctx.createRadialGradient(S * 0.5, S * 0.5, S * 0.28, S * 0.5, S * 0.5, S * 0.72);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(6,10,18,0.68)');
+  mctx.fillStyle = vig;
+  mctx.fillRect(0, 0, S, S);
+
+  const mapTex = new THREE.CanvasTexture(mapC);
+  mapTex.colorSpace = THREE.SRGBColorSpace;
+  mapTex.anisotropy = 8;
+  const bumpTex = new THREE.CanvasTexture(bumpC);
+  const reliefTex = new THREE.CanvasTexture(reliefC);
+  reliefTex.colorSpace = THREE.SRGBColorSpace;
+  reliefTex.anisotropy = 8;
+  return { mapTex, bumpTex, reliefTex };
+}
+
+// --- Three.js Renderer, Scene & Lighting ---
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0B0F17);
+scene.fog = new THREE.FogExp2(0x0B0F17, 0.0075);
+
+const camera = new THREE.PerspectiveCamera(36, W / H, 0.1, 200);
+
+// Studio relief lighting
+scene.add(new THREE.HemisphereLight(0xE2E8F0, 0x1E293B, 1.35));
+
+const keyLight = new THREE.DirectionalLight(0xFFF6EB, 2.15);
+keyLight.position.set(-10, 18, -8);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.near = 1;
+keyLight.shadow.camera.far = 55;
+keyLight.shadow.camera.left = -16;
+keyLight.shadow.camera.right = 16;
+keyLight.shadow.camera.top = 16;
+keyLight.shadow.camera.bottom = -16;
+keyLight.shadow.bias = -0.0005;
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(0x38BDF8, 0.85);
+rimLight.position.set(12, 9, 14);
+scene.add(rimLight);
+
+const { mapTex, bumpTex, reliefTex } = buildTerrainTextures();
+const terrain = new THREE.Mesh(
+  new THREE.PlaneGeometry(46, 46),
+  new THREE.MeshStandardMaterial({
+    map: mapTex,
+    bumpMap: bumpTex,
+    bumpScale: 0.42,
+    roughness: 0.78,
+    metalness: 0.08,
+  })
+);
+terrain.rotation.x = -Math.PI / 2;
+terrain.position.y = 0.0;
+terrain.receiveShadow = true;
+scene.add(terrain);
+
+// --- Build Extruded 3D State Meshes from INDIA_STATES ---
+const stateMetaByName = {};
+window.STATE_DANCES.forEach((d, idx) => { stateMetaByName[d.state] = { ...d, idx }; });
+
+const stateEntries = [];
+const mapGroup = new THREE.Group();
+scene.add(mapGroup);
+
+window.INDIA_STATES.forEach(st => {
+  const meta = stateMetaByName[st.name] || null;
+  const grp = new THREE.Group();
+  const baseColor = new THREE.Color(meta ? meta.color : '#334155');
+  const idleColor = new THREE.Color(meta ? '#1E293B' : '#182230');
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: idleColor,
+    map: reliefTex,
+    bumpMap: bumpTex,
+    bumpScale: 0.35,
+    roughness: 0.44,
+    metalness: 0.10,
+    transparent: true,
+    opacity: meta ? 0.86 : 0.44,
+    emissive: new THREE.Color(0x000000),
+    emissiveIntensity: 0,
+  });
+
+  const edgeMat = new THREE.LineBasicMaterial({
+    color: meta ? 0xFFFFFF : 0x64748B,
+    transparent: true,
+    opacity: meta ? 0.42 : 0.25,
+  });
+
+  st.polys.forEach(ring => {
+    if (ring.length < 3) return;
+    const pts2d = ring.map(([lon, lat]) => {
+      const [x, z] = lonLatToXZ(lon, lat);
+      return new THREE.Vector2(x, -z);
+    });
+    const shape = new THREE.Shape(pts2d);
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: 1.0,
+      bevelEnabled: true,
+      bevelThickness: 0.025,
+      bevelSize: 0.02,
+      bevelSegments: 2,
+    });
+    geo.rotateX(-Math.PI / 2);
+
+    // Project world (x, z) onto UVs so relief shading & bump align across every state
+    const posAttr = geo.attributes.position;
+    const uvAttr = geo.attributes.uv;
+    for (let k = 0; k < posAttr.count; k++) {
+      const vx = posAttr.getX(k);
+      const vz = posAttr.getZ(k);
+      uvAttr.setXY(k, (vx + 23.0) / 46.0, 1.0 - (vz + 23.0) / 46.0);
+    }
+    uvAttr.needsUpdate = true;
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    grp.add(mesh);
+
+    // Clean top-cap perimeter outline only (avoids vertical coastline wall stripes)
+    const rimPts = ring.map(([lon, lat]) => {
+      const [x, z] = lonLatToXZ(lon, lat);
+      return new THREE.Vector3(x, 1.028, z);
+    });
+    const rimGeo = new THREE.BufferGeometry().setFromPoints(rimPts);
+    grp.add(new THREE.LineLoop(rimGeo, edgeMat));
+  });
+
+  mapGroup.add(grp);
+  stateEntries.push({
+    name: st.name,
+    meta,
+    grp,
+    mat,
+    edgeMat,
+    baseColor,
+    idleColor,
+  });
+});
+
+// Active ground pulse ring
+const pulseRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.45, 0.62, 48),
+  new THREE.MeshBasicMaterial({ color: 0xFFFFFF, side: THREE.DoubleSide, transparent: true, opacity: 0 })
+);
+pulseRing.rotation.x = -Math.PI / 2;
+scene.add(pulseRing);
+
+// --- Math & Camera Helpers ---
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function smoothstep(x) { const c = clamp(x, 0, 1); return c * c * (3 - 2 * c); }
+function easeOutBack(x) {
+  const c = clamp(x, 0, 1), c1 = 1.70158, c3 = c1 + 1;
+  return 1 + c3 * Math.pow(c - 1, 3) + c1 * Math.pow(c - 1, 2);
+}
+
+function getStateCamPose(d) {
+  const [tx, tz] = lonLatToXZ(d.cx, d.cy);
+  const camH = clamp(d.span * 0.90, 4.3, 11.2);
+  const camZOffset = camH * 0.94;
+  return {
+    px: tx,
+    py: camH,
+    pz: tz + camZOffset,
+    lx: tx,
+    ly: 0.42,
+    lz: tz - camH * 0.05,
+  };
+}
+
+function evalCam(t) {
+  const overview = { px: 0.6, py: 42.5, pz: 37.5, lx: 0.6, ly: 0.0, lz: 0.2 };
+  const firstPose = getStateCamPose(window.STATE_DANCES[0]);
+  const lastPose = getStateCamPose(window.STATE_DANCES[window.STATE_DANCES.length - 1]);
+  const finale = { px: 0.6, py: 41.5, pz: 36.0, lx: 0.6, ly: 0.2, lz: 0.2 };
+
+  if (t < INTRO_DUR) {
+    // 0..2.55s: push-in across full India (Gujarat to Arunachal framed cleanly); 2.55..3.5s: swoop to Himachal
+    if (t < 2.55) {
+      const s = smoothstep(t / 2.55);
+      return {
+        px: lerp(overview.px, 0.2, s),
+        py: lerp(overview.py, 32.0, s),
+        pz: lerp(overview.pz, 28.0, s),
+        lx: lerp(0.6, 0.2, s), ly: 0.0, lz: lerp(0.2, -0.5, s),
+      };
+    }
+    const mid = { px: 0.2, py: 32.0, pz: 28.0, lx: 0.2, ly: 0.0, lz: -0.5 };
+    const s = smoothstep((t - 2.55) / (INTRO_DUR - 2.55));
+    return {
+      px: lerp(mid.px, firstPose.px, s),
+      py: lerp(mid.py, firstPose.py, s),
+      pz: lerp(mid.pz, firstPose.pz, s),
+      lx: lerp(mid.lx, firstPose.lx, s),
+      ly: lerp(mid.ly, firstPose.ly, s),
+      lz: lerp(mid.lz, firstPose.lz, s),
+    };
+  }
+
+  if (t >= TOUR_END) {
+    const s = smoothstep((t - TOUR_END) / 1.45);
+    const drift = Math.sin((t - TOUR_END) * 0.5) * 0.35;
+    return {
+      px: lerp(lastPose.px, finale.px + drift, s),
+      py: lerp(lastPose.py, finale.py, s),
+      pz: lerp(lastPose.pz, finale.pz, s),
+      lx: lerp(lastPose.lx, finale.lx, s),
+      ly: lerp(lastPose.ly, finale.ly, s),
+      lz: lerp(lastPose.lz, finale.lz, s),
+    };
+  }
+
+  const idx = clamp(Math.floor((t - INTRO_DUR) / STATE_DUR), 0, window.STATE_DANCES.length - 1);
+  const localT = t - (INTRO_DUR + idx * STATE_DUR);
+  const cur = getStateCamPose(window.STATE_DANCES[idx]);
+  const prev = idx === 0 ? cur : getStateCamPose(window.STATE_DANCES[idx - 1]);
+
+  // First 0.62s: smooth swoop from previous state; remaining 1.93s: gentle zoom/drift on active state
+  const swoop = smoothstep(localT / 0.62);
+  const zoomBreath = (localT / STATE_DUR) * 0.55;
+  const orbitX = Math.sin((localT / STATE_DUR) * Math.PI) * 0.25 * (idx % 2 === 0 ? 1 : -1);
+
+  return {
+    px: lerp(prev.px, cur.px + orbitX, swoop),
+    py: lerp(prev.py, cur.py - zoomBreath, swoop),
+    pz: lerp(prev.pz, cur.pz - zoomBreath * 0.85, swoop),
+    lx: lerp(prev.lx, cur.lx, swoop),
+    ly: lerp(prev.ly, cur.ly, swoop),
+    lz: lerp(prev.lz, cur.lz, swoop),
+  };
+}
+
+function projectToScreen(vec3) {
+  const v = vec3.clone().project(camera);
+  return [(v.x * 0.5 + 0.5) * W, (-v.y * 0.5 + 0.5) * H, v.z];
+}
+
+// --- Main Frame Render Function ---
+function renderScene(t) {
+  const camPose = evalCam(t);
+  camera.position.set(camPose.px, camPose.py, camPose.pz);
+  camera.lookAt(camPose.lx, camPose.ly, camPose.lz);
+  camera.updateMatrixWorld();
+
+  const inTour = t >= INTRO_DUR && t < TOUR_END;
+  const activeIdx = inTour
+    ? clamp(Math.floor((t - INTRO_DUR) / STATE_DUR), 0, window.STATE_DANCES.length - 1)
+    : (t >= TOUR_END ? window.STATE_DANCES.length : -1);
+
+  const activeData = inTour ? window.STATE_DANCES[activeIdx] : null;
+  const localT = inTour ? (t - (INTRO_DUR + activeIdx * STATE_DUR)) : 0;
+  const isFinale = t >= TOUR_END;
+  const finaleP = isFinale ? clamp((t - TOUR_END) / 1.2, 0, 1) : 0;
+
+  let activeTopY = 0.65;
+
+  // Update 3D State Meshes
+  stateEntries.forEach(entry => {
+    if (!entry.meta) {
+      entry.grp.scale.set(1, 0.08, 1);
+      return;
+    }
+    const idx = entry.meta.idx;
+    if (isFinale) {
+      const wave = 0.5 + 0.5 * Math.sin(t * 3.2 - idx * 0.45);
+      const h = lerp(0.24, 0.34 + 0.20 * wave, finaleP);
+      entry.grp.scale.set(1, h, 1);
+      entry.mat.color.copy(entry.baseColor);
+      entry.mat.opacity = 0.92;
+      entry.mat.emissive.copy(entry.baseColor);
+      entry.mat.emissiveIntensity = 0.25 + 0.15 * wave;
+      entry.edgeMat.color.setHex(0xFFFFFF);
+      entry.edgeMat.opacity = 0.85;
+    } else if (idx === activeIdx) {
+      const pop = easeOutBack(clamp(localT / 0.42, 0, 1));
+      const h = 0.12 + 0.54 * pop;
+      activeTopY = h + 0.03;
+      entry.grp.scale.set(1, Math.max(0.05, h), 1);
+      entry.mat.color.copy(entry.baseColor);
+      entry.mat.opacity = 0.96;
+      entry.mat.emissive.copy(entry.baseColor);
+      entry.mat.emissiveIntensity = 0.38;
+      entry.edgeMat.color.setHex(0xFFFFFF);
+      entry.edgeMat.opacity = 0.98;
+    } else if (idx < activeIdx) {
+      entry.grp.scale.set(1, 0.22, 1);
+      entry.mat.color.copy(entry.idleColor).lerp(entry.baseColor, 0.48);
+      entry.mat.opacity = 0.88;
+      entry.mat.emissive.copy(entry.baseColor);
+      entry.mat.emissiveIntensity = 0.12;
+      entry.edgeMat.color.setHex(0xE2E8F0);
+      entry.edgeMat.opacity = 0.50;
+    } else {
+      entry.grp.scale.set(1, 0.10, 1);
+      entry.mat.color.copy(entry.idleColor);
+      entry.mat.opacity = 0.62;
+      entry.mat.emissive.setHex(0x000000);
+      entry.mat.emissiveIntensity = 0;
+      entry.edgeMat.color.setHex(0x94A3B8);
+      entry.edgeMat.opacity = 0.32;
+    }
+  });
+
+  // Update pulse ring on active state (scaled proportionally to state size)
+  if (activeData) {
+    const [ax, az] = lonLatToXZ(activeData.cx, activeData.cy);
+    const rp = clamp((localT - 0.08) / 1.1, 0, 1);
+    const baseR = clamp(activeData.span * 0.24, 0.75, 2.2);
+    pulseRing.visible = rp > 0 && rp < 1;
+    pulseRing.position.set(ax, activeTopY + 0.02, az);
+    pulseRing.scale.setScalar((0.6 + rp * 1.6) * baseR);
+    pulseRing.material.color.set(activeData.color);
+    pulseRing.material.opacity = (1 - rp) * 0.45;
+  } else {
+    pulseRing.visible = false;
+  }
+
+  renderer.render(scene, camera);
+
+  // --- 2D HUD & Cutout Overlay ---
+  ctx.clearRect(0, 0, W, H);
+
+  // 1. Top Studio Header Pill (y = 64..122, inside IG safe zone)
+  ctx.save();
+  ctx.fillStyle = 'rgba(15, 20, 30, 0.86)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.roundRect(48, 64, 468, 56, 28); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#EA580C';
+  ctx.beginPath(); ctx.arc(82, 92, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = '800 22px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('@DOTWHYFOLIO  |  INDIA MAP', 106, 100);
+
+  // Live Counter Pill (Top-Right)
+  const shownCount = isFinale ? 28 : Math.max(0, activeIdx + 1);
+  const countText = `${String(shownCount).padStart(2, '0')} / 28 STATES`;
+  ctx.fillStyle = 'rgba(15, 20, 30, 0.88)';
+  ctx.strokeStyle = activeData ? activeData.color : '#38BDF8';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.roundRect(746, 64, 286, 56, 28); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 23px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(countText, 889, 100);
+  ctx.restore();
+
+  // 2. Intro Title Card (0.0s .. 3.4s)
+  if (t < INTRO_DUR) {
+    const fadeIn = smoothstep(t / 0.45);
+    const fadeOut = 1 - smoothstep((t - 2.65) / 0.65);
+    const a = fadeIn * fadeOut;
+    if (a > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = 'rgba(11, 15, 23, 0.78)';
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.75)';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.roundRect(90, 220, 900, 240, 28); ctx.fill(); ctx.stroke();
+
+      ctx.fillStyle = '#FACC15';
+      ctx.font = '800 26px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('28 STATES  •  28 TRADITIONAL DANCES', W / 2, 282);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 72px system-ui, sans-serif';
+      ctx.fillText('DANCES OF INDIA', W / 2, 366);
+
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '700 28px Ramabhadra, NotoSansTelugu, system-ui, sans-serif';
+      ctx.fillText('భారతదేశ 28 రాష్ట్రాల నృత్యాలు · 80 సెకన్లలో!', W / 2, 424);
+      ctx.restore();
+    }
+  }
+
+  // 3. Active State Dancer Cutout & Bold Dance Typography
+  if (activeData) {
+    const [ax, az] = lonLatToXZ(activeData.cx, activeData.cy);
+    const [rawSx, rawSy] = projectToScreen(new THREE.Vector3(ax, activeTopY, az));
+
+    const enterP = clamp((localT - 0.08) / 0.36, 0, 1);
+    const exitA = 1 - clamp((localT - (STATE_DUR - 0.24)) / 0.24, 0, 1);
+    const popScale = enterP <= 0 ? 0.01 : easeOutBack(enterP);
+
+    if (exitA > 0.02 && enterP > 0.01) {
+      // Beat-synced dance bounce & gentle sway (beat = 0.6375s)
+      const beatPhase = (t - INTRO_DUR) / (STATE_DUR / 4.0);
+      const bounce = Math.abs(Math.sin(beatPhase * Math.PI)) * 14;
+      const sway = Math.sin(beatPhase * Math.PI) * 0.042;
+
+      const anchorX = clamp(rawSx, 230, W - 230);
+      const anchorY = clamp(rawSy + 60, 620, 1340);
+
+      const img = dancerImgs[activeData.id];
+      const maxH = 470;
+      const maxW = 410;
+      let drawW = 280, drawH = 440;
+      if (img && img.naturalWidth > 0) {
+        const sc = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight);
+        drawW = img.naturalWidth * sc;
+        drawH = img.naturalHeight * sc;
+      }
+
+      ctx.save();
+      ctx.globalAlpha = exitA;
+
+      // Ground glow shadow beneath dancer feet
+      ctx.save();
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(anchorX, anchorY + 6, drawW * 0.32 * popScale, 18 * popScale, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Standing Dancer Cutout with spring pop + beat bounce + sway
+      if (img && img.naturalWidth > 0) {
+        ctx.save();
+        ctx.translate(anchorX, anchorY - bounce * popScale);
+        ctx.rotate(sway);
+        ctx.scale(popScale, popScale);
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.68)';
+        ctx.shadowBlur = 24;
+        ctx.shadowOffsetY = 12;
+        ctx.drawImage(img, -drawW / 2, -drawH, drawW, drawH);
+        ctx.restore();
+      }
+
+      // Bold Uppercase Dance Name anchored right at dancer feet
+      ctx.save();
+      const labelY = anchorY + 68;
+      ctx.font = '900 68px system-ui, -apple-system, sans-serif';
+      const tw = ctx.measureText(activeData.dance).width;
+      const fontScale = tw > 760 ? 760 / tw : 1.0;
+      if (fontScale < 1) ctx.font = `900 ${Math.floor(68 * fontScale)}px system-ui, -apple-system, sans-serif`;
+
+      ctx.textAlign = 'center';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 5;
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = 'rgba(11, 15, 23, 0.92)';
+      ctx.strokeText(activeData.dance, anchorX, labelY);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(activeData.dance, anchorX, labelY);
+
+      // State Name Tag pill right below dance title
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      const stateTxt = activeData.state.toUpperCase();
+      ctx.font = '800 24px system-ui, sans-serif';
+      const pw = ctx.measureText(stateTxt).width + 40;
+      ctx.fillStyle = activeData.color;
+      ctx.beginPath(); ctx.roundRect(anchorX - pw / 2, labelY + 18, pw, 40, 20); ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(stateTxt, anchorX, labelY + 46);
+      ctx.restore();
+
+      ctx.restore();
+    }
+  }
+
+  // 4. Finale Celebration Overlay (75.2s .. 80.0s)
+  if (isFinale) {
+    const a = smoothstep((t - TOUR_END - 0.3) / 0.7);
+    if (a > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = 'rgba(11, 15, 23, 0.84)';
+      ctx.strokeStyle = '#FACC15';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.roundRect(110, 178, 860, 206, 26); ctx.fill(); ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#FACC15';
+      ctx.font = '800 24px system-ui, sans-serif';
+      ctx.fillText('28 STATES  •  1 CULTURE  •  UNCOUNTABLE RHYTHMS', W / 2, 234);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 56px system-ui, sans-serif';
+      ctx.fillText('WHICH STATE IS YOURS?', W / 2, 304);
+
+      ctx.fillStyle = '#5EEAD4';
+      ctx.font = '800 24px system-ui, sans-serif';
+      ctx.fillText('COMMENT YOUR STATE & SAVE FOR LATER  •  @DOTWHYFOLIO', W / 2, 354);
+      ctx.restore();
+    }
+  }
+
+  // 5. Bottom Safe-Zone Editorial Card (y = 1665 .. 1825)
+  ctx.save();
+  const barX = 54, barY = H - 255, barW = W - 108, barH = 162;
+  ctx.fillStyle = 'rgba(15, 20, 30, 0.90)';
+  ctx.strokeStyle = activeData ? activeData.color : 'rgba(56, 189, 248, 0.65)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.roundRect(barX, barY, barW, barH, 24); ctx.fill(); ctx.stroke();
+
+  // Left vertical color bar
+  ctx.fillStyle = activeData ? activeData.color : '#EA580C';
+  ctx.beginPath(); ctx.roundRect(barX + 18, barY + 22, 10, barH - 44, 5); ctx.fill();
+
+  ctx.textAlign = 'left';
+  if (activeData) {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 42px Ramabhadra, NotoSansTelugu, system-ui, sans-serif';
+    ctx.fillText(activeData.te, barX + 46, barY + 72);
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '700 23px system-ui, sans-serif';
+    ctx.fillText(`${activeData.state.toUpperCase()}  •  ${activeData.dance}  •  ${activeData.region.toUpperCase()}`, barX + 46, barY + 114);
+
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '700 18px system-ui, sans-serif';
+    ctx.fillText(`STATE ${String(activeIdx + 1).padStart(2, '0')} OF 28  •  INDIA FOLK & CLASSICAL DANCE TOUR`, barX + 46, barY + 144);
+  } else if (isFinale) {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 40px Ramabhadra, NotoSansTelugu, system-ui, sans-serif';
+    ctx.fillText('మన దేశం · 28 రాష్ట్రాల నృత్యాలు!', barX + 46, barY + 72);
+    ctx.fillStyle = '#FACC15';
+    ctx.font = '800 22px system-ui, sans-serif';
+    ctx.fillText('ALL 28 STATES COMPLETE  •  FOLLOW @DOTWHYFOLIO', barX + 46, barY + 118);
+  } else {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 40px Ramabhadra, NotoSansTelugu, system-ui, sans-serif';
+    ctx.fillText('భారతదేశ 28 రాష్ట్రాలు · 28 నృత్యాలు', barX + 46, barY + 72);
+    ctx.fillStyle = '#5EEAD4';
+    ctx.font = '800 22px system-ui, sans-serif';
+    ctx.fillText('NORTH TO SOUTH 3D INDIA MAP TOUR  •  @DOTWHYFOLIO', barX + 46, barY + 118);
+  }
+  ctx.restore();
+}
+
+window.render = (t) => { renderScene(clamp(t, 0, window.DUR)); };
+Promise.all([document.fonts.ready, ...imgPromises]).then(() => {
+  window.render(0);
+  window.READY = true;
+});
+</script>
+</body>
+</html>

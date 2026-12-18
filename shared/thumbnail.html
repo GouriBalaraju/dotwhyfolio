@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;}
+  html,body{width:100%;height:100%;overflow:hidden;background:#B5D1E8;}
+  canvas{display:block;width:100%;height:100%;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./thumbnail_config.js"></script>
+<script>
+(() => {
+  const W = 1920, H = 1080;
+  const c = document.getElementById('c');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const cfg = Object.assign({
+    badge: 'DOTWHYFOLIO · EXPLAINED',
+    leftTile: 'BEFORE',
+    rightTile: 'NOW',
+    title1: 'మీ టైటిల్ లైన్ 1',
+    title2: 'హైలైట్ లైన్ 2',
+    title3: 'ఎలా పని చేస్తుంది?',
+    pill: 'పూర్తి వివరాలు తెలుగులో!',
+    lon: 80.5,
+    lat: 21.5,
+    spanLon: 32.0,
+    pinLon: 78.48,
+    pinLat: 17.38
+  }, window.THUMB_CONFIG || {});
+
+  const FONT_TE = '"Kohinoor Telugu", "Telugu Sangam MN", sans-serif';
+  const FONT_LAT = '-apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+
+  function mercY(lat){const r=Math.max(-80,Math.min(80,lat))*Math.PI/180;return Math.log(Math.tan(Math.PI/4+r/2))*180/Math.PI;}
+  const pxPerDeg = 1280 / cfg.spanLon, cyMerc = mercY(cfg.lat);
+  const proj = (lo, la) => [W * 0.68 + (lo - cfg.lon) * pxPerDeg, H * 0.50 - (mercY(la) - cyMerc) * pxPerDeg];
+
+  window.DUR = 1;
+  window.render = () => {
+    ctx.fillStyle = '#B5D1E8'; ctx.fillRect(0, 0, W, H);
+    for (const country of (window.WORLD_MAP || [])) {
+      const hi = country.id === 'IND';
+      ctx.save(); ctx.beginPath();
+      for (const ring of country.polys) {
+        for (let i = 0; i < ring.length; i++) {
+          const [px, py] = proj(ring[i][0], ring[i][1]);
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      }
+      ctx.fillStyle = hi ? '#E6E0CE' : '#F2EEE5'; ctx.fill();
+      ctx.strokeStyle = hi ? '#7B7364' : '#89B0D0'; ctx.lineWidth = hi ? 3.0 : 1.5;
+      ctx.stroke(); ctx.restore();
+    }
+
+    for (const st of (window.INDIA_STATES || [])) {
+      ctx.save(); ctx.beginPath();
+      for (const ring of st.polys) {
+        for (let i = 0; i < ring.length; i++) {
+          const [px, py] = proj(ring[i][0], ring[i][1]);
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      }
+      ctx.strokeStyle = 'rgba(130, 122, 106, 0.45)'; ctx.lineWidth = 1.4; ctx.stroke(); ctx.restore();
+    }
+
+    const lg = ctx.createLinearGradient(0, 0, 1180, 0);
+    lg.addColorStop(0, '#141E2D');
+    lg.addColorStop(0.76, '#1E2B3E');
+    lg.addColorStop(1, 'rgba(30,43,62,0)');
+    ctx.fillStyle = lg; ctx.fillRect(0, 0, 1180, H);
+
+    ctx.fillStyle = '#D91E2A';
+    ctx.beginPath(); ctx.roundRect(72, 74, 410, 56, 28); ctx.fill();
+    ctx.fillStyle = '#FFFFFF'; ctx.font = `800 24px ${FONT_LAT}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(cfg.badge, 277, 103);
+
+    if (cfg.leftTile && cfg.rightTile) {
+      ctx.fillStyle = '#FAF8F4';
+      ctx.beginPath(); ctx.roundRect(72, 176, 410, 118, 18); ctx.fill();
+      ctx.fillStyle = '#1C1B19'; ctx.font = `800 44px ${FONT_LAT}`;
+      ctx.fillText(cfg.leftTile, 277, 236);
+
+      ctx.fillStyle = '#FBBF24'; ctx.font = `800 48px ${FONT_LAT}`;
+      ctx.fillText('→', 524, 236);
+
+      ctx.fillStyle = '#0F766E';
+      ctx.beginPath(); ctx.roundRect(566, 176, 470, 118, 18); ctx.fill();
+      ctx.fillStyle = '#FFFFFF'; ctx.font = `800 42px ${FONT_LAT}`;
+      ctx.fillText(cfg.rightTile, 801, 236);
+    }
+
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillStyle = '#FFFFFF'; ctx.font = `800 92px ${FONT_TE}`;
+    ctx.fillText(cfg.title1, 72, 348);
+    ctx.fillStyle = '#FBBF24'; ctx.font = `800 98px ${FONT_TE}`;
+    ctx.fillText(cfg.title2, 72, 478);
+    ctx.fillStyle = '#FFFFFF'; ctx.font = `800 84px ${FONT_TE}`;
+    ctx.fillText(cfg.title3, 72, 608);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.beginPath(); ctx.roundRect(72, 770, 780, 74, 37); ctx.fill();
+    ctx.fillStyle = '#38BDF8'; ctx.font = `700 32px ${FONT_TE}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(cfg.pill, 462, 808);
+
+    if (cfg.pinLon !== null && cfg.pinLat !== null) {
+      const [hx, hy] = proj(cfg.pinLon, cfg.pinLat);
+      ctx.strokeStyle = '#D91E2A'; ctx.lineWidth = 6;
+      ctx.strokeRect(hx - 48, hy - 48, 96, 96);
+      ctx.fillStyle = '#D91E2A';
+      ctx.beginPath(); ctx.arc(hx, hy, 16, 0, Math.PI * 2); ctx.fill();
+    }
+  };
+  window.READY = true;
+})();
+</script>
+</body>
+</html>

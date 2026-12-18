@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>DotWhyFolio | Reel 5 — Arundhati Kota (Banaganapalle, 1908)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #DFD5C0;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  .stage { position: relative; width: 100%; height: 100%; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/",
+    "lemo/lib": "/core/lib.js"
+  }
+}
+</script>
+</head>
+<body>
+<div class="stage">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <canvas id="hud" width="1080" height="1920"></canvas>
+</div>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./assets/curio_ui.js"></script>
+<script src="./assets/cues.js"></script>
+<script type="module">
+import * as THREE from 'three';
+import { clamp, lerp, seg, ss, eo, track } from 'lemo/lib';
+import {
+  buildStoneMaterials,
+  buildArundhatiKotaPalace,
+  buildPathapaduHillock,
+  buildAndhraMap3D,
+} from './assets/arundhati_3d.js';
+
+const UI = window.CurioUI;
+const {
+  W, H, PAL, FONT_TE, FONT_LAT,
+  drawRoundRect, drawShadowCard, drawSplitFlapHUD,
+  drawInfoCard, drawSubtitlePill, drawBrandBadge
+} = UI;
+
+// 133.40s Rayalaseema voiceover + 0.80s clean outro hold
+window.DUR = 134.2;
+
+window.EV = [
+  { t: 0.25,  type: 'flip' },
+  { t: 5.45,  type: 'thump' },   // "కాదన్నా!" hook punch
+  { t: 13.70, type: 'whoosh' },  // Pull out to 3D Andhra Map
+  { t: 22.50, type: 'whoosh' },  // Dive back to Hero 3D Palace
+  { t: 30.30, type: 'ding' },    // Reveal real name: Summer Palace
+  { t: 35.80, type: 'flip' },    // 1908 patron
+  { t: 45.00, type: 'whoosh' },  // Architecture sweep
+  { t: 59.65, type: 'thump' },   // "ఇక్కడే మస్తు మందికి తెల్వని చరిత్ర!"
+  { t: 63.20, type: 'whoosh' },  // 1790-1948 Shia Nawab Map
+  { t: 84.55, type: 'ding' },    // Feb 1948 Accession
+  { t: 93.05, type: 'whoosh' },  // Khas Bagh Golden Mango
+  { t: 101.70,type: 'ding' },    // May 3, 2017 GI Tag
+  { t: 108.65,type: 'whoosh' },  // Final Hero Orbit
+  { t: 118.85,type: 'ding' },    // Episode 2 Diamonds Tease
+];
+
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const hud = hudCanvas.getContext('2d');
+
+const renderer = new THREE.WebGLRenderer({
+  canvas: glCanvas,
+  antialias: true,
+  preserveDrawingBuffer: true,
+  powerPreference: 'high-performance',
+});
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#DDE6EC');
+scene.fog = new THREE.Fog('#DDE6EC', 78, 225);
+
+// Sky dome shader (morning blue -> warm Rayalaseema horizon)
+const skyGeo = new THREE.SphereGeometry(320, 24, 16);
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  uniforms: {
+    topColor: { value: new THREE.Color('#BFD6E8') },
+    midColor: { value: new THREE.Color('#E3EAEF') },
+    botColor: { value: new THREE.Color('#EDE1CB') },
+  },
+  vertexShader: `varying vec3 vWorld; void main(){ vec4 p = modelMatrix * vec4(position,1.0); vWorld = p.xyz; gl_Position = projectionMatrix * viewMatrix * p; }`,
+  fragmentShader: `
+    varying vec3 vWorld; uniform vec3 topColor, midColor, botColor;
+    void main(){
+      float h = normalize(vWorld).y;
+      vec3 c = h > 0.08 ? mix(midColor, topColor, smoothstep(0.08, 0.55, h)) : mix(botColor, midColor, smoothstep(-0.15, 0.08, h));
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
+scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+const camera = new THREE.PerspectiveCamera(44, W / H, 0.25, 650);
+
+const hemiLight = new THREE.HemisphereLight('#F6F9FC', '#B09C7E', 1.02);
+scene.add(hemiLight);
+
+const sun = new THREE.DirectionalLight('#FFF5E2', 2.22);
+sun.position.set(-22, 34, 30);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 2;
+sun.shadow.camera.far = 125;
+sun.shadow.camera.left = -28;
+sun.shadow.camera.right = 28;
+sun.shadow.camera.top = 28;
+sun.shadow.camera.bottom = -22;
+sun.shadow.bias = -0.00045;
+scene.add(sun);
+
+const fillLight = new THREE.DirectionalLight('#C8DCF0', 0.62);
+fillLight.position.set(24, 14, -18);
+scene.add(fillLight);
+
+// ------------------------------------------------------------------
+// WORLD GROUPS: 1) 3D ANDHRA MAP, 2) PATHAPADU HILLOCK + PALACE, 3) SYMBOLIC PROPS
+// ------------------------------------------------------------------
+const mats = buildStoneMaterials();
+const mapBuilt = buildAndhraMap3D();
+const hillGroup = new THREE.Group();
+const hillTerrain = buildPathapaduHillock(mats);
+const palace = buildArundhatiKotaPalace(mats);
+hillGroup.add(hillTerrain);
+hillGroup.add(palace);
+scene.add(mapBuilt.group);
+scene.add(hillGroup);
+
+// Floating Golden Banganapalle Mango Emblem (93.0 -> 108.4s Khas Bagh section)
+const mangoGroup = new THREE.Group();
+const mangoGeo = new THREE.SphereGeometry(1.15, 24, 18);
+mangoGeo.scale(0.88, 1.24, 0.78);
+const mangoMesh = new THREE.Mesh(
+  mangoGeo,
+  new THREE.MeshStandardMaterial({
+    color: '#F5B82E',
+    emissive: '#9B5808',
+    emissiveIntensity: 0.25,
+    roughness: 0.34,
+    metalness: 0.08,
+  })
+);
+mangoMesh.rotation.z = -0.22;
+mangoMesh.castShadow = true;
+mangoGroup.add(mangoMesh);
+const stem = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.06, 0.09, 0.45, 8),
+  new THREE.MeshStandardMaterial({ color: '#4B632E', roughness: 0.8 })
+);
+stem.position.set(0.22, 1.38, 0);
+stem.rotation.z = -0.35;
+mangoGroup.add(stem);
+const leaf = new THREE.Mesh(
+  new THREE.BoxGeometry(0.75, 0.04, 0.32),
+  new THREE.MeshStandardMaterial({ color: '#4B7A34', roughness: 0.7 })
+);
+leaf.position.set(0.55, 1.35, 0);
+leaf.rotation.set(0.2, 0.4, -0.25);
+mangoGroup.add(leaf);
+scene.add(mangoGroup);
+
+// Floating Glowing Octahedral Diamond Specimen (118.8 -> 134.2s Episode 2 Tease!)
+const diamondGroup = new THREE.Group();
+const diaMat = new THREE.MeshPhysicalMaterial({
+  color: '#DCF6FF',
+  emissive: '#2B8FB3',
+  emissiveIntensity: 0.42,
+  roughness: 0.08,
+  metalness: 0.15,
+  transparent: true,
+  opacity: 0.92,
+  flatShading: true,
+});
+const diaMesh = new THREE.Mesh(new THREE.OctahedronGeometry(1.45, 0), diaMat);
+diaMesh.scale.set(1.0, 1.28, 1.0);
+diamondGroup.add(diaMesh);
+const diaWire = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.OctahedronGeometry(1.50, 0)),
+  new THREE.LineBasicMaterial({ color: '#FFFFFF', transparent: true, opacity: 0.85 })
+);
+diaWire.scale.set(1.0, 1.28, 1.0);
+diamondGroup.add(diaWire);
+scene.add(diamondGroup);
+
+// ------------------------------------------------------------------
+// 134.2s CAMERA CHOREOGRAPHY SPLINE ([cx, cy, cz, lx, ly, lz, fov])
+// ------------------------------------------------------------------
+const camSpline = track([
+  // 1. HOOK (0.0 -> 13.5s): Dramatic reveal right at the iconic front facade
+  [0.0,   [  0.0,  5.2, 62.0,   0.0, 5.2, -0.5,  44]],
+  [5.4,   [  0.0,  4.6, 54.0,   0.0, 5.2, -0.5,  44]],
+  [13.0,  [  1.2,  5.0, 51.5,   0.0, 5.2, -0.5,  44]],
+  // 2. LOCATION MAP DIVE (13.6 -> 22.4s): Pull up to 3D Andhra Pradesh -> Nandyal -> Pathapadu
+  [15.8,  [-14.0, 72.0, 82.0,   4.0, 0.8, -1.5,  39]],
+  [19.8,  [ -6.0, 52.0, 56.0,   0.5, 1.0,  0.0,  39]],
+  [22.4,  [ -2.0, 18.0, 48.0,   0.0, 3.8,  0.0,  42]],
+  // 3. ALIAS & PATRON (22.8 -> 44.5s): Land cleanly at Hero Front View -> gentle orbit right
+  [24.5,  [  0.0,  4.6, 55.0,   0.0, 5.2, -0.5,  44]],
+  [35.2,  [ 10.5,  7.2, 50.0,   0.0, 5.3, -0.5,  43]],
+  [44.4,  [ 22.5, 13.5, 38.0,   0.0, 5.2, -1.0,  42]],
+  // 4. ARCHITECTURE BREAKDOWN (45.0 -> 59.5s): Sculpted 3/4 closeup sweep across arches, Y-stairs & gable!
+  [48.0,  [ 24.0, 13.0, 29.0,   0.0, 5.0, -1.0,  41]],
+  [53.5,  [-18.0, 11.8, 32.0,   0.0, 6.2,  0.4,  40]],
+  [59.4,  [-12.0, 12.5, 42.0,   0.0, 5.5, -0.4,  41]],
+  // 5. 1790-1948 PRINCELY STATE MAP ERA (60.0 -> 92.8s): 3D Madras Presidency / India Union Map!
+  [63.2,  [-20.0, 88.0, 96.0,   5.0, 0.5,  2.0,  39]],
+  [75.0,  [-10.0, 74.0, 84.0,   3.0, 0.8,  0.0,  39]],
+  [84.5,  [ 12.0, 78.0, 88.0,   0.0, 0.8,  0.0,  39]],
+  [92.0,  [ -4.0, 52.0, 58.0,   0.0, 1.5,  0.0,  40]],
+  // 6. KHAS BAGH & GI MANGO (93.0 -> 108.4s): Return to sunlit Pathapadu Palace & Orchards!
+  [94.8,  [-15.0,  9.5, 42.0,   0.0, 5.4, -0.2,  42]],
+  [101.8, [ 11.0,  8.8, 44.0,   0.0, 5.5, -0.2,  42]],
+  [108.2, [ 16.0, 11.0, 42.0,   0.0, 5.4, -0.4,  42]],
+  // 7. WRAP & EPISODE 2 DIAMOND TEASE (108.6 -> 134.2s): Iconic pull-back + crystal strata reveal
+  [113.5, [  0.0,  5.0, 54.0,   0.0, 5.2, -0.5,  44]],
+  [118.8, [ -8.0,  6.5, 50.0,   0.0, 5.2, -0.5,  43]],
+  [126.8, [-14.0,  8.5, 46.0,   0.0, 5.2, -0.2,  43]],
+  [134.2, [ -6.0,  7.5, 52.0,   0.0, 5.2, -0.4,  43]],
+]);
+
+function projectToHUD(worldVec) {
+  const v = worldVec.clone().project(camera);
+  if (v.z > 1) return null;
+  return {
+    x: (v.x * 0.5 + 0.5) * W,
+    y: (-v.y * 0.5 + 0.5) * H,
+    z: v.z,
+  };
+}
+
+function drawPinTag(p, title, sub, alpha = 1, accent = PAL.crimson, dx = 0, dy = -68) {
+  if (!p || alpha <= 0.01) return;
+  hud.save();
+  hud.globalAlpha = clamp(alpha, 0, 1);
+
+  hud.font = `700 22px ${FONT_LAT}`;
+  const w1 = hud.measureText(title).width;
+  hud.font = `600 18px ${FONT_TE}`;
+  const w2 = sub ? hud.measureText(sub).width : 0;
+  const bw = Math.max(w1, w2) + 38;
+  const bh = sub ? 74 : 44;
+  const targetX = clamp(p.x + dx, bw * 0.5 + 26, W - bw * 0.5 - 26);
+  const targetY = clamp(p.y + dy, 355 + bh * 0.5, H - 300);
+
+  hud.strokeStyle = accent;
+  hud.lineWidth = 3;
+  hud.beginPath();
+  hud.moveTo(p.x, p.y);
+  hud.lineTo(targetX, targetY);
+  hud.stroke();
+
+  hud.beginPath();
+  hud.arc(p.x, p.y, 9, 0, Math.PI * 2);
+  hud.fillStyle = PAL.card;
+  hud.fill();
+  hud.stroke();
+
+  const bx = targetX - bw * 0.5;
+  const by = targetY - bh * 0.5;
+
+  drawShadowCard(hud, bx, by, bw, bh, 12, 'rgba(255,253,248,0.96)', 1);
+  hud.fillStyle = accent;
+  drawRoundRect(hud, bx, by, 7, bh, [12, 0, 0, 12]);
+  hud.fill();
+  hud.fillStyle = PAL.ink;
+  hud.font = `700 22px ${FONT_LAT}`;
+  hud.textAlign = 'center';
+  hud.textBaseline = 'middle';
+  hud.fillText(title, bx + bw * 0.5 + 3, by + 23);
+  if (sub) {
+    hud.fillStyle = accent;
+    hud.font = `700 18px ${FONT_TE}`;
+    hud.fillText(sub, bx + bw * 0.5 + 3, by + 49);
+  }
+  hud.restore();
+}
+
+// Remocn-style spring ease helper for crisp card/badge entrances
+function spring(x) {
+  const u = clamp(x, 0, 1);
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  return 1 - Math.exp(-7.5 * u) * Math.cos(10.5 * u);
+}
+
+function drawGISeal(ctx, x, y, alpha, pop = 1) {
+  if (alpha <= 0.01) return;
+  const s = 0.85 + 0.15 * spring(pop);
+  ctx.save();
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.translate(x + 125, y + 48);
+  ctx.scale(s, s);
+  drawShadowCard(ctx, -125, -48, 250, 96, 16, '#FFF7DE', 1);
+  ctx.strokeStyle = '#D99B26';
+  ctx.lineWidth = 3;
+  drawRoundRect(ctx, -125, -48, 250, 96, 16);
+  ctx.stroke();
+
+  ctx.fillStyle = '#B45309';
+  ctx.font = `800 22px ${FONT_LAT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('OFFICIALLY GI TAGGED', 0, -16);
+  ctx.fillStyle = '#141E2D';
+  ctx.font = `800 26px ${FONT_LAT}`;
+  ctx.fillText('MAY 3, 2017', 0, 18);
+  ctx.restore();
+}
+
+function drawHeritageKPIStrip(ctx, t) {
+  // Compact Remocn telemetry row floating safely above subtitle (y = 1135..1240)
+  const a = ss(seg(t, 30.2, 31.4)) * (1 - ss(seg(t, 58.6, 59.6)));
+  const aFin = ss(seg(t, 108.8, 110.0));
+  const vis = Math.max(a, aFin);
+  if (vis <= 0.02) return;
+
+  const s = spring(a > aFin ? seg(t, 30.2, 31.8) : seg(t, 108.8, 110.5));
+  const items = [
+    { lbl: 'BUILT BY NAWAB', val: '1908 CE', col: '#D91E2A' },
+    { lbl: 'PRINCELY RULE', val: '158 YRS', col: '#1D4ED8' },
+    { lbl: 'KHAS BAGH GI', val: '2017 TAG', col: '#D97706' },
+  ];
+  const bw = 312, gap = 22, y = 1140;
+  const startX = (W - (bw * 3 + gap * 2)) / 2;
+  ctx.save();
+  ctx.globalAlpha = vis * clamp(s, 0.05, 1);
+  items.forEach((it, i) => {
+    const x = startX + i * (bw + gap);
+    drawShadowCard(ctx, x, y, bw, 98, 18, 'rgba(18, 30, 46, 0.92)', 1);
+    drawRoundRect(ctx, x, y, bw, 98, 18);
+    ctx.strokeStyle = it.col; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = `700 14px ${FONT_LAT}`;
+    ctx.fillText(it.lbl, x + bw / 2, y + 34);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `900 30px ${FONT_LAT}`;
+    ctx.fillText(it.val, x + bw / 2, y + 74);
+  });
+  ctx.restore();
+}
+
+function render(t) {
+  t = clamp(t, 0, window.DUR);
+
+  // Map visibility factor (0 = Palace Hillock world, 1 = 3D Andhra Pradesh Map world)
+  // Beat 2 map window: 13.7 -> 22.8s ; Beat 5 Princely State map window: 60.0 -> 93.2s
+  const m1 = ss(seg(t, 13.7, 15.2)) * (1 - ss(seg(t, 21.2, 22.8)));
+  const m2 = ss(seg(t, 60.0, 62.0)) * (1 - ss(seg(t, 91.2, 93.2)));
+  const mapBlend = Math.max(m1, m2);
+
+  mapBuilt.group.visible = mapBlend > 0.02;
+  const mapScale = lerp(1.8, 1.0, mapBlend);
+  mapBuilt.group.scale.setScalar(mapScale);
+  mapBuilt.group.position.y = lerp(-14, 0, mapBlend);
+  mapBuilt.beaconRing.scale.setScalar(1.0 + 0.25 * Math.sin(t * 4.5));
+
+  hillGroup.visible = mapBlend < 0.96;
+  const hillScale = lerp(1.0, 0.20, mapBlend);
+  hillGroup.scale.setScalar(hillScale);
+  hillGroup.position.y = lerp(0.0, 1.2, mapBlend);
+
+  // Golden Mango 3D prop during 93.2 -> 108.4s (hovering cleanly in view beside palace crown)
+  const mangoA = ss(seg(t, 93.2, 94.6)) * (1 - ss(seg(t, 107.6, 108.6)));
+  mangoGroup.visible = mangoA > 0.02;
+  if (mangoGroup.visible) {
+    const s = 1.40 * eo(seg(t, 93.2, 94.6));
+    mangoGroup.scale.setScalar(s);
+    mangoGroup.position.set(-4.8, 14.6 + Math.sin(t * 2.2) * 0.42, 2.2);
+    mangoGroup.rotation.y = (t - 93.0) * 1.1;
+  }
+
+  // Glowing Diamond 3D prop during Episode 2 Tease (118.8 -> 134.2s)
+  const diaA = ss(seg(t, 118.8, 120.2));
+  diamondGroup.visible = diaA > 0.02;
+  if (diamondGroup.visible) {
+    const s = 1.25 * eo(seg(t, 118.8, 120.4));
+    diamondGroup.scale.setScalar(s);
+    diamondGroup.position.set(4.8, 14.4 + Math.sin(t * 2.6) * 0.38, 2.2);
+    diamondGroup.rotation.y = (t - 118.8) * 1.25;
+  }
+
+  // Dynamic fog distance so regional map stays crisp
+  scene.fog.near = lerp(78, 125, mapBlend);
+  scene.fog.far = lerp(225, 340, mapBlend);
+
+  const [cx, cy, cz, lx, ly, lz, fov] = camSpline(t);
+  camera.fov = fov;
+  camera.position.set(cx, cy, cz);
+  camera.lookAt(lx, ly, lz);
+  camera.updateProjectionMatrix();
+
+  renderer.render(scene, camera);
+
+  // ------------------------------------------------------------------
+  // 2D CURIOUI OVERLAY LAYER
+  // ------------------------------------------------------------------
+  hud.clearRect(0, 0, W, H);
+
+  const grad = hud.createLinearGradient(0, 0, 0, 260);
+  grad.addColorStop(0, 'rgba(18, 30, 44, 0.34)');
+  grad.addColorStop(1, 'rgba(18, 30, 44, 0.0)');
+  hud.fillStyle = grad;
+  hud.fillRect(0, 0, W, 260);
+
+  drawBrandBadge(hud, 'EP 1 · NANDYAL');
+
+  // Dynamic Split-Flap HUD synced to story timeline!
+  if (t < 13.7) {
+    drawSplitFlapHUD(
+      hud,
+      'అరుంధతి కోట? కాదు!',
+      'PATHAPADU • BANAGANAPALLE',
+      '1908',
+      'CE',
+      'NOT A FILM SET  •  NAWAB SUMMER PALACE',
+      1
+    );
+  } else if (t < 22.8) {
+    drawSplitFlapHUD(
+      hud,
+      'పాతపాడు కొండ',
+      'NANDYAL DISTRICT • AP',
+      '15.3',
+      '°N',
+      '15.32°N  78.23°E  •  BANAGANAPALLE MANDAL',
+      1
+    );
+  } else if (t < 59.7) {
+    drawSplitFlapHUD(
+      hud,
+      'నవాబ్ సమ్మర్ ప్యాలెస్',
+      'MIR FAZL ALI KHAN BAHADUR',
+      '1908',
+      'EST',
+      'INDO-ISLAMIC ARCHES  •  COOLING VERANDAHS',
+      1
+    );
+  } else if (t < 84.5) {
+    drawSplitFlapHUD(
+      hud,
+      'బనగానపల్లె సంస్థానం',
+      'MADRAS PRESIDENCY ERA',
+      '1790',
+      '→48',
+      'LONE SHIA NAWAB PRINCELY STATE',
+      1
+    );
+  } else if (t < 93.0) {
+    drawSplitFlapHUD(
+      hud,
+      'భారత యూనియన్ విలీనం',
+      'ACCESSION TO INDIA',
+      '1948',
+      'FEB',
+      'MERGED AFTER 158 YEARS OF RULE',
+      1
+    );
+  } else if (t < 118.8) {
+    drawSplitFlapHUD(
+      hud,
+      'ఖాస్ బాగ్ · బేనిషాన్',
+      'BANGANAPALLE GI MANGO',
+      '2017',
+      'GI',
+      'OFFICIAL GI TAG  •  MAY 3, 2017',
+      1
+    );
+  } else {
+    drawSplitFlapHUD(
+      hud,
+      'నెక్స్ట్ పార్ట్: వజ్రాల పొర?',
+      'BANGANAPALLE CONGLOMERATE',
+      'EP:2',
+      'NEXT',
+      'COMMENT "BANAGANAPALLE"  •  @DOTWHYFOLIO',
+      1
+    );
+  }
+
+  // Dynamic 3D Projected Pins & Story Beat Cards
+  // 1) Hook pins (0 -> 13.5s)
+  if (t < 13.5) {
+    const a1 = seg(t, 0.4, 1.0) * (1 - seg(t, 12.4, 13.4));
+    drawPinTag(projectToHUD(new THREE.Vector3(0, 12.2, 2.4)), 'NOT A FILM SET!', 'నిజమైన రాజభవనం · 1908', a1, PAL.crimson, 0, -96);
+    drawPinTag(projectToHUD(new THREE.Vector3(-4.2, 2.0, 4.0)), 'TWIN Y-STAIRCASE', 'జంట రాతి మెట్లు', a1, PAL.ochre, -110, 145);
+    drawInfoCard(
+      hud, 54, H - 255, W - 108,
+      'అరుంధతి కోట — పాతపాడు (1908)',
+      'బనగానపల్లె నవాబు మీర్ ఫజల్ అలీ ఖాన్ III నిర్మించిన వేసవి రాజభవనం',
+      'RAYALASEEMA HERITAGE SERIES • EPISODE 1 OF 5',
+      PAL.crimson, a1
+    );
+  }
+
+  // 2) Map zoom pins (14.2 -> 22.0s)
+  if (t >= 14.0 && t <= 22.5) {
+    const aMap = seg(t, 14.2, 15.0) * (1 - seg(t, 20.8, 22.0));
+    const [kx, kz] = mapBuilt.toXZ(78.037, 15.828);
+    const [nx, nz] = mapBuilt.toXZ(78.483, 15.483);
+    const [ax, az] = mapBuilt.toXZ(80.648, 16.506);
+    drawPinTag(projectToHUD(new THREE.Vector3(kx * mapScale, 1.4, kz * mapScale)), 'KURNOOL', 'కర్నూలు', aMap, PAL.navy, -170, -105);
+    drawPinTag(projectToHUD(new THREE.Vector3(nx * mapScale, 1.4, nz * mapScale)), 'NANDYAL', 'నంద్యాల జిల్లా', aMap, PAL.ochre, 175, -80);
+    drawPinTag(projectToHUD(new THREE.Vector3(ax * mapScale, 1.4, az * mapScale)), 'ANDHRA PRADESH', 'ఆంధ్రప్రదేశ్', aMap * 0.95, PAL.olive, 10, -78);
+    drawPinTag(projectToHUD(new THREE.Vector3(0, 1.6, 0)), 'PATHAPADU HILLOCK', 'బనగానపల్లె మండలం', aMap, PAL.crimson, 0, 130);
+  }
+
+  // 3) Alias + Patron + Architecture cards & pins (23.0 -> 59.5s)
+  if (t >= 23.0 && t <= 44.5) {
+    const aAlias = seg(t, 23.0, 23.7) * (1 - seg(t, 43.5, 44.5));
+    const realTitle = t < 30.2 ? 'అరుంధతి కోట (2009 సినిమా పేరు)' : 'బనగానపల్లె నవాబ్ సమ్మర్ ప్యాలెస్';
+    const subTe = t < 35.5
+      ? 'అసలు పేరు: Banganapalle Nawab Summer Palace'
+      : 'మీర్ ఫజల్ అలీ ఖాన్ బహదూర్ వేసవి విడిది (1908)';
+    drawInfoCard(
+      hud, 54, H - 255, W - 108,
+      realTitle, subTe, 'PATHAPADU • NANDYAL DISTRICT • EST. 1908',
+      t < 30.2 ? PAL.ochre : PAL.crimson, aAlias
+    );
+  }
+
+  if (t >= 45.0 && t <= 59.5) {
+    const aArch = seg(t, 45.0, 45.8) * (1 - seg(t, 58.6, 59.5));
+    drawPinTag(projectToHUD(new THREE.Vector3(0, 6.2, 2.7)), '9 ARCHED VERANDAHS', 'చల్లని వంపు ఆర్చ్ వరండాలు', aArch, PAL.crimson, -110, -140);
+    drawPinTag(projectToHUD(new THREE.Vector3(5.2, 10.6, 0.4)), 'GULDASTA TURRETS', 'నాపరాతి గోపుర మినార్లు', aArch, PAL.ochre, 80, -120);
+    drawInfoCard(
+      hud, 54, H - 255, W - 108,
+      'ఇండో-ఇస్లామిక్ & కలోనియల్ శైలి',
+      'రాయలసీమ ఎండల నుంచి రక్షణకు రాతి స్తంభాలు, పొడవాటి వరండాలు',
+      'DRESSED BANGANAPALLE LIMESTONE ARCHITECTURE',
+      PAL.navy, aArch
+    );
+  }
+
+  // 4) Princely State Map era (61.5 -> 92.6s)
+  if (t >= 61.5 && t <= 92.6) {
+    const aState = seg(t, 61.5, 62.5) * (1 - seg(t, 91.2, 92.6));
+    const [cxMadras, czMadras] = mapBuilt.toXZ(80.27, 13.08);
+    drawPinTag(projectToHUD(new THREE.Vector3(cxMadras * mapScale, 0.8, czMadras * mapScale)), 'MADRAS PRESIDENCY', 'మద్రాస్ ప్రెసిడెన్సీ', aState * 0.9, PAL.navy, -90, -250);
+    drawPinTag(projectToHUD(new THREE.Vector3(0, 1.6, 0)), 'BANGANAPALLE STATE', '1790–1948 స్వతంత్ర సంస్థానం', aState, PAL.crimson, -60, -130);
+
+    const cardT = t < 84.5 ? '1790 → 1948 సంస్థాన చరిత్ర' : 'ఫిబ్రవరి 1948 — భారత విలీనం';
+    const cardSub = t < 84.5
+      ? 'మద్రాస్ ప్రెసిడెన్సీలో షియా నవాబులు ఏలిన ఏకైక స్వతంత్ర సంస్థానం'
+      : 'నవాబు మీర్ ఫజల్ అలీ ఖాన్ భారత యూనియన్‌లో విలీనం చేసినారు';
+    drawInfoCard(
+      hud, 54, H - 255, W - 108,
+      cardT, cardSub,
+      t < 84.5 ? '158 YEARS • SOLE SHIA PRINCELY STATE IN SOUTH INDIA' : 'FEBRUARY 1948 • INSTRUMENT OF ACCESSION',
+      PAL.crimson, aState
+    );
+  }
+
+  // 5) Khas Bagh Mango & GI Tag (93.2 -> 108.4s)
+  if (t >= 93.2 && t <= 108.4) {
+    const aMango = seg(t, 93.2, 94.0) * (1 - seg(t, 107.6, 108.4));
+    drawPinTag(projectToHUD(new THREE.Vector3(-4.8, 14.6, 2.2)), 'BANAGANAPALLE MANGO', 'ఖాస్ బాగ్ · బేనిషాన్ మామిడి', aMango, PAL.ochre, -75, -105);
+    if (t >= 101.6) {
+      drawGISeal(hud, W - 305, 350, seg(t, 101.6, 102.3) * (1 - seg(t, 107.6, 108.4)), seg(t, 101.6, 103.0));
+    }
+    drawInfoCard(
+      hud, 54, H - 255, W - 108,
+      'ఖాస్ బాగ్ → బేనిషాన్ మామిడి!',
+      'నవాబుల రాజ తోటల నుంచే ప్రపంచ ప్రసిద్ధ బనగానపల్లె మామిడికి పేరు',
+      'MAY 3, 2017 • OFFICIAL GEOGRAPHICAL INDICATION (GI) TAG',
+      PAL.ochre, aMango
+    );
+  }
+
+  // 6) Wrap & Ep 2 Diamond Tease (108.6 -> 134.2s)
+  if (t >= 108.6) {
+    const aEnd = seg(t, 108.6, 109.4);
+    const isDia = t >= 118.8;
+    if (isDia) {
+      const aDia = seg(t, 118.8, 119.8);
+      drawPinTag(projectToHUD(new THREE.Vector3(4.8, 14.4, 2.2)), 'BANGANAPALLE DIAMONDS', 'బనగానపల్లె వజ్రాల పొర!', aDia, '#0284C7', 70, -105);
+    }
+    drawInfoCard(
+      hud, 54, H - 255, W - 108,
+      isDia ? 'నెక్స్ట్ పార్ట్: వజ్రాల పొర?' : '158 ఏళ్ల చరిత్ర · మామిడి కథ!',
+      isDia ? 'నెక్స్ట్ పార్ట్ కోసం బనగానపల్లె అని కామెంట్ చేసి @dotwhyfolio ఫాలో కొట్టండి!' : 'ఒక్క సినిమా కోట వెనక దాగిన మన బనగానపల్లె నిజమైన గౌరవం',
+      'EPISODE 2 NEXT: BANGANAPALLE CONGLOMERATE DIAMONDS',
+      isDia ? '#0284C7' : PAL.crimson, aEnd
+    );
+  }
+
+  // Remocn KPI Telemetry Strip during architecture & finale
+  drawHeritageKPIStrip(hud, t);
+
+  // Synced Telugu Narration Subtitle Pill
+  if (window.CUES) {
+    drawSubtitlePill(hud, t, window.CUES);
+  }
+}
+
+window.render = render;
+window.READY = true;
+render(0);
+</script>
+</body>
+</html>

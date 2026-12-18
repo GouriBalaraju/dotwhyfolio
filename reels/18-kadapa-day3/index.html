@@ -1,0 +1,832 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face { font-family: 'Ramabhadra'; src: url('assets/fonts/Ramabhadra-Regular.ttf') format('truetype'); }
+  @font-face { font-family: 'NotoSansTelugu'; src: url('assets/fonts/NotoSansTelugu.ttf') format('truetype'); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1920px; overflow: hidden; background: #B8CBE0; }
+  canvas { position: absolute; inset: 0; width: 1080px; height: 1920px; display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/",
+    "lemo/lib": "/core/lib.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="gl" width="1080" height="1920"></canvas>
+<canvas id="hud" width="1080" height="1920"></canvas>
+
+<script src="assets/kadapa_dem.js"></script>
+<script src="assets/ap_districts_28.js"></script>
+<script src="assets/curio_ui.js"></script>
+<script src="assets/dotwhy_avatar.js"></script>
+<script src="assets/voice_env.js"></script>
+<script src="assets/cues.js"></script>
+
+<script type="module">
+import * as THREE from 'three';
+import { buildPart2Materials, buildTouringSUV } from './assets/part2_architectures_3d.js';
+import { buildKadapaMaterials, buildKadapaMonument, addRealisticScrubTree } from './assets/kadapa_architectures_3d.js';
+
+const W = 1080, H = 1920;
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const ctx = hudCanvas.getContext('2d');
+
+window.DUR = 125.16;
+window.READY = false;
+
+window.EV = [
+  { t: 0.05,   type: 'thump' },
+  { t: 3.22,   type: 'whoosh' },
+  { t: 5.80,   type: 'whoosh' },
+  { t: 8.25,   type: 'ding' },
+  { t: 27.87,  type: 'flip' },
+  { t: 38.65,  type: 'flip' },
+  { t: 46.66,  type: 'whoosh' },
+  { t: 55.74,  type: 'flip' },
+  { t: 64.34,  type: 'flip' },
+  { t: 72.30,  type: 'flip' },
+  { t: 76.99,  type: 'whoosh' },
+  { t: 87.07,  type: 'flip' },
+  { t: 93.94,  type: 'flip' },
+  { t: 96.64,  type: 'flip' },
+  { t: 103.26, type: 'flip' },
+  { t: 110.32, type: 'ding' },
+];
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+// --- 1. Daylight Atmospheric Three.js Scene ---
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#CBE0EE');
+scene.fog = new THREE.Fog('#D9E6EE', 125, 270);
+
+const skyGeo = new THREE.SphereGeometry(160, 24, 16);
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  uniforms: {
+    topColor: { value: new THREE.Color('#7CAAD6') },
+    midColor: { value: new THREE.Color('#D3E3EE') },
+    botColor: { value: new THREE.Color('#E8DEC8') },
+  },
+  vertexShader: `varying vec3 vW; void main(){ vec4 p=modelMatrix*vec4(position,1.0); vW=p.xyz; gl_Position=projectionMatrix*viewMatrix*p; }`,
+  fragmentShader: `
+    varying vec3 vW; uniform vec3 topColor, midColor, botColor;
+    void main(){
+      float h = normalize(vW).y;
+      vec3 c = h > 0.08 ? mix(midColor, topColor, smoothstep(0.08, 0.45, h)) : mix(botColor, midColor, smoothstep(-0.12, 0.08, h));
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
+scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+const camera = new THREE.PerspectiveCamera(36, W / H, 0.25, 280);
+
+const hemi = new THREE.HemisphereLight('#F8FBFE', '#7C6C54', 1.10);
+scene.add(hemi);
+
+const sun = new THREE.DirectionalLight('#FFF5E0', 2.25);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 65;
+sun.shadow.camera.left = -14;
+sun.shadow.camera.right = 14;
+sun.shadow.camera.top = 14;
+sun.shadow.camera.bottom = -14;
+sun.shadow.bias = -0.0004;
+scene.add(sun);
+scene.add(sun.target);
+
+const fillLight = new THREE.DirectionalLight('#BBD4EC', 0.60);
+fillLight.position.set(16, 12, -14);
+scene.add(fillLight);
+
+// --- 2. Real ESRI Satellite + Mapzen SRTM DEM Elevation Terrain Mesh (Wide 60x48 World Units!) ---
+const p2Mats = buildPart2Materials();
+const km = buildKadapaMaterials();
+
+const KT = window.KADAPA_TERRAIN;
+const WORLD_W = 59.59;
+const WORLD_D = 47.52;
+const ELEV_HEIGHT = 2.65;
+
+function lonLatToWorld(lon, lat) {
+  const u = (lon - KT.lonMin) / (KT.lonMax - KT.lonMin);
+  const v = (KT.latMax - lat) / (KT.latMax - KT.latMin);
+  return [(u - 0.5) * WORLD_W, (v - 0.5) * WORLD_D];
+}
+
+function terrainY(x, z) {
+  const u = clamp(x / WORLD_W + 0.5, 0, 1);
+  const v = clamp(z / WORLD_D + 0.5, 0, 1);
+  const gx = u * (KT.gw - 1);
+  const gy = v * (KT.gh - 1);
+  const x0 = Math.floor(gx), y0 = Math.floor(gy);
+  const x1 = Math.min(KT.gw - 1, x0 + 1), y1 = Math.min(KT.gh - 1, y0 + 1);
+  const dx = gx - x0, dy = gy - y0;
+  const h00 = KT.h[y0 * KT.gw + x0];
+  const h10 = KT.h[y0 * KT.gw + x1];
+  const h01 = KT.h[y1 * KT.gw + x0];
+  const h11 = KT.h[y1 * KT.gw + x1];
+  const hm = h00 * (1 - dx) * (1 - dy) + h10 * dx * (1 - dy) + h01 * (1 - dx) * dy + h11 * dx * dy;
+  return ((hm - KT.minM) / Math.max(1, KT.maxM - KT.minM)) * ELEV_HEIGHT;
+}
+
+// Surrounding quiet horizon apron beyond Kadapa bbox
+const horizonMat = new THREE.MeshStandardMaterial({ color: '#9C8263', roughness: 0.96, metalness: 0.0 });
+const horizonPlane = new THREE.Mesh(new THREE.PlaneGeometry(280, 280), horizonMat);
+horizonPlane.rotation.x = -Math.PI / 2;
+horizonPlane.position.y = -0.18;
+scene.add(horizonPlane);
+
+const satTexLoader = new THREE.TextureLoader();
+let satTexReady = false;
+const satTex = satTexLoader.load('assets/kadapa_sat.jpg', () => { satTexReady = true; });
+satTex.colorSpace = THREE.SRGBColorSpace;
+satTex.anisotropy = 8;
+
+const terrainGeo = new THREE.PlaneGeometry(WORLD_W, WORLD_D, KT.gw - 1, KT.gh - 1);
+terrainGeo.rotateX(-Math.PI / 2);
+const tPos = terrainGeo.attributes.position;
+for (let i = 0; i < tPos.count; i++) {
+  const x = tPos.getX(i);
+  const z = tPos.getZ(i);
+  tPos.setY(i, terrainY(x, z));
+}
+terrainGeo.computeVertexNormals();
+
+const terrainMat = new THREE.MeshStandardMaterial({
+  map: satTex,
+  roughness: 0.92,
+  metalness: 0.02,
+});
+const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
+terrainMesh.receiveShadow = true;
+scene.add(terrainMesh);
+
+// Glowing Saffron-Gold YSR Kadapa Official District Boundary draped directly onto real 3D elevation!
+function addDistrictBorder(distName) {
+  if (!window.AP_DISTRICTS_28) return;
+  const dist = window.AP_DISTRICTS_28.find(d => d.name === distName);
+  if (!dist || !dist.polys || !dist.polys[0]) return;
+  const poly = dist.polys[0];
+  const pts = poly.map(([lon, lat]) => {
+    const [wx, wz] = lonLatToWorld(lon, lat);
+    return new THREE.Vector3(wx, terrainY(wx, wz) + 0.09, wz);
+  });
+  pts.push(pts[0].clone());
+  const borderCurve = new THREE.CatmullRomCurve3(pts, false);
+  const tubeGeo = new THREE.TubeGeometry(borderCurve, 320, 0.075, 6, false);
+  const borderMat = new THREE.MeshStandardMaterial({
+    color: '#F59E0B',
+    emissive: '#D97706',
+    emissiveIntensity: 0.65,
+    roughness: 0.35,
+  });
+  scene.add(new THREE.Mesh(tubeGeo, borderMat));
+}
+addDistrictBorder('YSR Kadapa');
+
+// Terrain-following ribbon builder (+Y normals up, draped seamlessly across mountains & valleys)
+function buildTerrainRibbonGeo(curve, segs, halfWidth, yOffset) {
+  const pos = [], uvs = [], idx = [];
+  let dist = 0, prevPt = curve.getPointAt(0);
+  for (let i = 0; i <= segs; i++) {
+    const u = i / segs;
+    const pt = curve.getPointAt(u);
+    if (i > 0) dist += Math.hypot(pt.x - prevPt.x, pt.z - prevPt.z);
+    prevPt = pt;
+    const tan = curve.getTangentAt(u).setY(0).normalize();
+    const right = new THREE.Vector3(-tan.z, 0, tan.x).multiplyScalar(halfWidth);
+    const lx = pt.x - right.x, lz = pt.z - right.z;
+    const rx = pt.x + right.x, rz = pt.z + right.z;
+    pos.push(lx, terrainY(lx, lz) + yOffset, lz);
+    pos.push(rx, terrainY(rx, rz) + yOffset, rz);
+    uvs.push(dist * 0.25, 0);
+    uvs.push(dist * 0.25, 1);
+    if (i < segs) {
+      const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+      idx.push(a, b, c, b, d, c);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+// Let the real ESRI satellite riverbeds carry natural geography, accented by gentle accurate Penna/Papagni traces
+function makeGeoCurve(lonLatList) {
+  return new THREE.CatmullRomCurve3(lonLatList.map(([lon, lat]) => {
+    const [wx, wz] = lonLatToWorld(lon, lat);
+    return new THREE.Vector3(wx, terrainY(wx, wz), wz);
+  }));
+}
+const riverGlowMat = new THREE.MeshStandardMaterial({
+  color: '#38BDF8', emissive: '#0284C7', emissiveIntensity: 0.22,
+  roughness: 0.20, transparent: true, opacity: 0.36, side: THREE.DoubleSide,
+});
+const pennaCurve = makeGeoCurve([
+  [78.08, 14.78], [78.20, 14.84], [78.287, 14.815], [78.38, 14.88], [78.48, 14.81],
+  [78.64, 14.68], [78.757, 14.595], [78.89, 14.53], [78.970, 14.467], [79.16, 14.43], [79.31, 14.48],
+]);
+scene.add(new THREE.Mesh(buildTerrainRibbonGeo(pennaCurve, 260, 0.085, 0.028), riverGlowMat));
+
+const papagniCurve = makeGeoCurve([
+  [78.44, 14.15], [78.46, 14.25], [78.487, 14.323], [78.56, 14.45], [78.68, 14.55], [78.757, 14.595],
+]);
+scene.add(new THREE.Mesh(buildTerrainRibbonGeo(papagniCurve, 140, 0.055, 0.028), riverGlowMat));
+
+const cheyyeruCurve = makeGeoCurve([
+  [79.18, 14.14], [79.14, 14.21], [79.117, 14.262], [79.08, 14.35], [79.04, 14.43], [79.00, 14.465],
+]);
+scene.add(new THREE.Mesh(buildTerrainRibbonGeo(cheyyeruCurve, 140, 0.055, 0.028), riverGlowMat));
+
+// --- 3. Wide-Spaced 12 Historical Destinations on Real GPS Coordinates ---
+const stops = [];
+const STOP_SPECS = [
+  {
+    idx: 0, tOn: 8.25, lon: 78.287, lat: 14.815, padScale: 1.05, accent: '#B45309',
+    era: '1123 CE KAKA RAJA • PEMMASANI NAYAKS',
+    titleEn: 'Gandikota Fort & Gorge', titleTe: '01 • గండికోట & పెన్నా లోయ',
+    sub: '1123 CE • 101 Bastions • Grand Canyon',
+    kmFromPrev: '0 KM • START',
+    callouts: [
+      { dx: -0.35, dy: 0.62, dz: -0.32, title: 'PENNA RED-SANDSTONE GORGE', sub: 'Cut deep through Erramala range', side: -1 },
+      { dx:  0.04, dy: 0.74, dz:  0.06, title: '101-BASTION PEMMASANI FORT', sub: '1123 CE fort, Madhavaraya & Jama Masjid', side: 1 },
+    ],
+  },
+  {
+    idx: 1, tOn: 27.87, lon: 78.880, lat: 14.841, padScale: 0.96, accent: '#C2410C',
+    era: '17TH CENTURY • KALAGNANAM MYSTIC SEAT',
+    titleEn: 'Brahmamgari Matam', titleTe: '02 • బ్రహ్మంగారి మఠం',
+    sub: '17th c. • Veerabrahmendra Jeeva Samadhi',
+    kmFromPrev: '72 KM EAST',
+    callouts: [
+      { dx: 0.0, dy: 0.70, dz:  0.14, title: 'KALAGNANAM HERITAGE MATHA', sub: 'Kandimallayapalle sacred complex', side: -1 },
+      { dx: 0.0, dy: 0.44, dz: -0.16, title: '17TH-C. JEEVA SAMADHI', sub: 'Sri Potuluri Veerabrahmendra Swamy', side: 1 },
+    ],
+  },
+  {
+    idx: 2, tOn: 38.65, lon: 78.757, lat: 14.595, padScale: 0.96, accent: '#9A3412', labelY: 1.55,
+    era: 'VIJAYANAGARA & KAKATIYA CLUSTER',
+    titleEn: 'Pushpagiri', titleTe: '03 • పుష్పగిరి (రెండో హంపి)',
+    sub: 'Penna Confluence • Second Hampi',
+    kmFromPrev: '34 KM SW',
+    callouts: [
+      { dx: -0.24, dy: 0.70, dz:  0.06, title: 'SECOND HAMPI TEMPLES', sub: 'Three rivers confluence shrine', side: -1 },
+      { dx:  0.14, dy: 0.56, dz: -0.06, title: 'CHENNAKESAVA & VAIDYANATHA', sub: 'Multi-vimana stone hill cluster', side: 1 },
+    ],
+  },
+  {
+    idx: 3, tOn: 46.66, lon: 78.487, lat: 14.323, padScale: 1.00, accent: '#B91C1C',
+    era: 'RAMAYANA & PAPAGNI GORGE HERITAGE',
+    titleEn: 'Gandi Veeranjaneya', titleTe: '04 • గండి వీరాంజనేయ ఆలయం',
+    sub: 'Papagni Gorge • Ramayana Legend',
+    kmFromPrev: '46 KM SW',
+    callouts: [
+      { dx:  0.0,  dy: 0.90, dz: -0.34, title: 'PAPAGNI QUARTZITE CLIFFS', sub: 'Sheer red-stone gorge pass', side: -1 },
+      { dx: -0.30, dy: 0.56, dz:  0.18, title: 'GANDI HANUMAN SHRINE', sub: 'Legend of Rama drawing with an arrow', side: 1 },
+    ],
+  },
+  {
+    idx: 4, tOn: 55.74, lon: 78.725, lat: 14.415, padScale: 0.96, accent: '#15803D', labelY: 1.25,
+    era: 'EASTERN GHATS • 1986 REDISCOVERY',
+    titleEn: 'Palakonda & Eco-Trail', titleTe: '05 • పాలకొండ & లంకమల్లేశ్వర',
+    sub: "Palakonda Falls • Jerdon's Courser",
+    kmFromPrev: '29 KM NE',
+    callouts: [
+      { dx: -0.04, dy: 0.72, dz: -0.02, title: 'PALAKONDA WATERFALLS', sub: 'Quartzite hill cascade ledges', side: -1 },
+      { dx:  0.34, dy: 0.32, dz:  0.16, title: 'LANKAMALLESWARA FOREST', sub: "Endemic Red Sanders & Jerdon's Courser", side: 1 },
+    ],
+  },
+  {
+    idx: 5, tOn: 64.34, lon: 78.855, lat: 14.512, padScale: 0.92, accent: '#D97706', labelY: 1.25,
+    era: 'TIRUMALA THRESHOLD • KADAPA ORIGIN',
+    titleEn: 'Devuni Kadapa', titleTe: '06 • దేవుని కడప',
+    sub: 'Ancient First Gateway to Tirumala',
+    kmFromPrev: '18 KM NE',
+    callouts: [
+      { dx: 0.0, dy: 0.70, dz:  0.16, title: "GOD'S THRESHOLD (GADAPA)", sub: 'Origin of the city name Kadapa', side: -1 },
+      { dx: 0.0, dy: 0.44, dz: -0.18, title: 'LAKSHMI VENKATESWARA', sub: 'First pilgrim halt to Tirumala', side: 1 },
+    ],
+  },
+  {
+    idx: 6, tOn: 72.30, lon: 78.802, lat: 14.472, padScale: 0.92, accent: '#047857', labelY: 1.15,
+    era: '1683 CE SUFI ASTANA • HARMONY HUB',
+    titleEn: 'Ameen Peer Dargah', titleTe: '07 • అమీన్ పీర్ దర్గా (1683)',
+    sub: '1683 CE Pedda Dargah • All-Faiths Shrine',
+    kmFromPrev: '6 KM CITY',
+    callouts: [
+      { dx:  0.0,  dy: 0.70, dz: -0.04, title: '1683 CE PEDDA DARGAH', sub: 'Peerullah & Ameenullah Hussaini', side: -1 },
+      { dx:  0.31, dy: 0.56, dz:  0.20, title: 'SYMBOL OF HARMONY', sub: 'Deccani domes & slender minarets', side: 1 },
+    ],
+  },
+  {
+    idx: 7, tOn: 76.99, lon: 78.970, lat: 14.467, padScale: 0.98, accent: '#78350F', labelY: 1.25,
+    era: '1303 CE MATLI KINGS • GATEWAY OF SRISAILAM',
+    titleEn: 'Siddavatam Fort', titleTe: '08 • సిద్ధవటం కోట (1303)',
+    sub: '1303 CE Matli Kings • 30-Acre Fort',
+    kmFromPrev: '21 KM EAST',
+    callouts: [
+      { dx:  0.0,  dy: 0.44, dz:  0.40, title: '30-ACRE RAMPART FORT', sub: '1303 CE Matli dynasty citadel', side: -1 },
+      { dx: -0.30, dy: 0.24, dz: -0.36, title: 'GATEWAY OF SRISAILAM', sub: 'Strategic guard on Penna left bank', side: 1 },
+    ],
+  },
+  {
+    idx: 8, tOn: 87.07, lon: 79.026, lat: 14.395, padScale: 0.94, accent: '#B45309', labelY: 1.25,
+    era: '16TH C. EKASILANAGARAM • TAVERNIER',
+    titleEn: 'Vontimitta Temple', titleTe: '09 • ఒంటిమిట్ట ఆలయం',
+    sub: '16th c. Kodandarama • Tavernier',
+    kmFromPrev: '14 KM SE',
+    callouts: [
+      { dx: 0.0, dy: 0.76, dz:  0.20, title: 'UNPAINTED SANDSTONE GOPURAM', sub: '16th-c. Vijayanagara stone marvel', side: -1 },
+      { dx: 0.0, dy: 0.32, dz: -0.08, title: 'PRAISED BY TAVERNIER', sub: 'Celebrated by 17th-c. French traveler', side: 1 },
+    ],
+  },
+  {
+    idx: 9, tOn: 93.94, lon: 79.068, lat: 14.342, padScale: 0.90, accent: '#9F1239', labelY: 1.10,
+    era: 'TRADITIONAL HANDLOOM CLUSTER',
+    titleEn: 'Madhavaram Looms', titleTe: '10 • మాధవరం హ్యాండ్లూమ్స్',
+    sub: 'Heritage Cotton & Zari Silk Sarees',
+    kmFromPrev: '7 KM SE',
+    callouts: [
+      { dx:  0.02, dy: 0.30, dz:  0.22, title: 'OUTDOOR WARPING FRAMES', sub: 'Fine handwoven cotton & silk sarees', side: -1 },
+      { dx: -0.24, dy: 0.32, dz: -0.18, title: 'LIVING ARTISAN VILLAGE', sub: 'Traditional weaving near Vontimitta', side: 1 },
+    ],
+  },
+  {
+    idx: 10, tOn: 96.64, lon: 79.117, lat: 14.262, padScale: 0.94, accent: '#92400E', labelY: 1.25,
+    era: '11TH C. CHOLA • KAKATIYA • 108 PILLARS',
+    titleEn: 'Nandalur Temple', titleTe: '11 • నందలూరు ఆలయం',
+    sub: '11th c. Chola • 108 Pillars',
+    kmFromPrev: '11 KM SE',
+    callouts: [
+      { dx: 0.0,  dy: 0.70, dz:  0.18, title: '11TH-C. CHOLA ORIGINS', sub: 'Expanded by Kakatiya & Vijayanagara', side: -1 },
+      { dx: 0.20, dy: 0.46, dz: -0.12, title: '108 SCULPTED PILLARS', sub: 'Lion-base mandapam in Cheyyeru valley', side: 1 },
+    ],
+  },
+  {
+    idx: 11, tOn: 103.26, lon: 79.156, lat: 14.212, padScale: 0.98, accent: '#A16207', labelY: 1.35,
+    era: '15TH C. ANNAMACHARYA BIRTHPLACE',
+    titleEn: 'Tallapaka 108-Ft Statue', titleTe: '12 • తాళ్లపాక (108 FT విగ్రహం)',
+    sub: 'Pada Kavita Pitamaha • 108-Ft Statue',
+    kmFromPrev: '6 KM END',
+    callouts: [
+      { dx: 0.0, dy: 0.90, dz:  0.10, title: '108-FT ANNAMACHARYA STATUE', sub: 'Father of Telugu Sankeertanas', side: -1 },
+      { dx: 0.0, dy: 0.30, dz: -0.26, title: '15TH-C. BIRTHPLACE SHRINE', sub: 'Tallapaka Rajampet heritage corridor', side: 1 },
+    ],
+  },
+];
+
+const roadWaypoints = [];
+
+STOP_SPECS.forEach((sp) => {
+  const [wx, wz] = lonLatToWorld(sp.lon, sp.lat);
+  const wy = terrainY(wx, wz);
+  sp.wx = wx; sp.wy = wy; sp.wz = wz;
+
+  const root = new THREE.Group();
+  root.position.set(wx, wy + 0.06, wz);
+
+  // Tall hillside-anchoring warm stone terrace skirt (extends -0.42 down into real DEM slope — never floats!)
+  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.62 * sp.padScale, 0.78 * sp.padScale, 0.48, 24), km.plateau);
+  skirt.position.y = -0.20;
+  skirt.receiveShadow = true; skirt.castShadow = true;
+  root.add(skirt);
+
+  const model = new THREE.Group();
+  model.position.y = 0.04;
+  model.scale.setScalar(sp.padScale);
+  buildKadapaMonument(sp.idx, model, km);
+  root.add(model);
+  scene.add(root);
+
+  roadWaypoints.push(new THREE.Vector3(wx, wy, wz + 0.65));
+
+  stops.push({
+    idx: sp.idx,
+    tOn: sp.tOn,
+    placesTotal: 12,
+    root,
+    anchor: new THREE.Vector3(wx, wy + 0.06, wz),
+    era: sp.era,
+    kmFromPrev: sp.kmFromPrev,
+    titleEn: sp.titleEn,
+    titleTe: sp.titleTe,
+    sub: sp.sub,
+    accent: sp.accent,
+    labelOffset: [0, sp.labelY || (1.15 * sp.padScale), 0],
+    callouts: sp.callouts.map(c => ({
+      wp: new THREE.Vector3(wx + c.dx * sp.padScale, wy + 0.10 + c.dy * sp.padScale, wz + c.dz * sp.padScale),
+      title: c.title,
+      sub: c.sub,
+      side: c.side,
+    })),
+  });
+});
+
+// Ambient scrub trees placed cleanly at real DEM terrain heights around stops
+STOP_SPECS.forEach((sp, i) => {
+  addRealisticScrubTree(scene, km, sp.wx - 1.15, terrainY(sp.wx - 1.15, sp.wz + 0.6), sp.wz + 0.6, 0.9, i % 3 === 0);
+  addRealisticScrubTree(scene, km, sp.wx + 1.15, terrainY(sp.wx + 1.15, sp.wz - 0.5), sp.wz - 0.5, 0.85, i % 2 === 1);
+});
+
+// --- 4. Terrain-Following Paved Highway & SUV Tracking Across Real Mountains/Valleys ---
+const highwayCurve = new THREE.CatmullRomCurve3(roadWaypoints, false, 'catmullrom', 0.35);
+const roadMesh = new THREE.Mesh(buildTerrainRibbonGeo(highwayCurve, 440, 0.17, 0.045), p2Mats.road);
+roadMesh.receiveShadow = true;
+scene.add(roadMesh);
+
+const GPS_SAMPLES = 440;
+const gpsGeo = buildTerrainRibbonGeo(highwayCurve, GPS_SAMPLES, 0.045, 0.056);
+const gpsMat = new THREE.MeshStandardMaterial({ color: 0xF59E0B, emissive: 0xD97706, emissiveIntensity: 0.85, side: THREE.DoubleSide });
+const gpsMesh = new THREE.Mesh(gpsGeo, gpsMat);
+scene.add(gpsMesh);
+
+const suv = buildTouringSUV(p2Mats);
+suv.scale.setScalar(0.95);
+scene.add(suv);
+
+// Parameterize STOP_ROAD_U directly from nearest curve parameter to each waypoint
+const STOP_ROAD_U = STOP_SPECS.map((_, i) => i / (STOP_SPECS.length - 1));
+
+function evalSuvU(t) {
+  if (t < stops[0].tOn) return 0.0;
+  for (let i = 0; i < stops.length; i++) {
+    const tArrive = stops[i].tOn;
+    const tNext = i < stops.length - 1 ? stops[i + 1].tOn : 110.32;
+    if (t >= tArrive && t < tNext) {
+      const driveWindow = Math.min(2.6, (tNext - tArrive) * 0.42);
+      const tStartDrive = tNext - driveWindow;
+      if (t <= tStartDrive || i === stops.length - 1) return STOP_ROAD_U[i];
+      const frac = smoothstep(tStartDrive, tNext, t);
+      return lerp(STOP_ROAD_U[i], STOP_ROAD_U[i + 1], frac);
+    }
+  }
+  return 1.0;
+}
+
+// --- 5. Scale-Shift Cold Open + Real-Distance Aerial Highway Flyover Camera ---
+function camAtStop(sp, dx = 2.4, dy = 2.8, dz = 3.9, ly = 0.65) {
+  return {
+    px: sp.wx + dx, py: sp.wy + dy, pz: sp.wz + dz,
+    lx: sp.wx, ly: sp.wy + ly, lz: sp.wz,
+  };
+}
+
+const g0 = STOP_SPECS[0], g1 = STOP_SPECS[1], g2 = STOP_SPECS[2], g3 = STOP_SPECS[3];
+const g4 = STOP_SPECS[4], g5 = STOP_SPECS[5], g6 = STOP_SPECS[6], g7 = STOP_SPECS[7];
+const g8 = STOP_SPECS[8], g9 = STOP_SPECS[9], g10 = STOP_SPECS[10], g11 = STOP_SPECS[11];
+
+// Overview camera centroid (frames ALL 12 real GPS stops cleanly in upper-middle open space above avatar!)
+const OVR_LX = 3.0, OVR_LY = 0.2, OVR_LZ = 9.5;
+
+const CAM_KEYS = [
+  // Cold Open 0.00 -> 3.22: Hero low pass across Gandikota Penna Gorge & Bastions!
+  { t: 0.00,  ...camAtStop(g0, 2.25, 2.55, 3.65, 0.68) },
+  { t: 3.10,  ...camAtStop(g0, 1.55, 2.75, 4.10, 0.65) },
+  // Cold Open 3.22 -> 5.70: Fast aerial dash across Brahmamgari & Vontimitta mountain valley
+  { t: 3.65,  ...camAtStop(g1, 2.8, 3.8, 5.2, 0.65) },
+  { t: 5.55,  ...camAtStop(g8, 2.9, 3.6, 5.0, 0.65) },
+  // Cold Open 5.70 -> 8.05: Pull high into Full Real Satellite YSR Kadapa Panorama
+  { t: 6.25,  px: 3.5, py: 78.0, pz: 88.0, lx: OVR_LX, ly: OVR_LY, lz: OVR_LZ },
+  { t: 7.95,  px: 3.0, py: 76.5, pz: 86.5, lx: OVR_LX, ly: OVR_LY, lz: OVR_LZ },
+
+  // 01 Gandikota (8.25 -> 27.87)
+  { t: 8.95,  ...camAtStop(g0, 2.55, 2.75, 4.05, 0.62) },
+  { t: 27.00, ...camAtStop(g0, 1.85, 2.60, 3.75, 0.62) },
+
+  // 02 Brahmamgari Matam (27.87 -> 38.65)
+  { t: 28.75, ...camAtStop(g1, 2.25, 2.55, 3.75, 0.58) },
+  { t: 37.90, ...camAtStop(g1, 1.80, 2.45, 3.50, 0.58) },
+
+  // 03 Pushpagiri (38.65 -> 46.66)
+  { t: 39.45, ...camAtStop(g2, 2.30, 2.55, 3.80, 0.58) },
+  { t: 45.95, ...camAtStop(g2, 1.90, 2.45, 3.55, 0.58) },
+
+  // 04 Gandi Veeranjaneya (46.66 -> 55.74)
+  { t: 47.45, ...camAtStop(g3, 2.35, 2.65, 3.90, 0.64) },
+  { t: 55.00, ...camAtStop(g3, 1.95, 2.52, 3.65, 0.64) },
+
+  // 05 Palakonda & Eco-Trail (55.74 -> 64.34)
+  { t: 56.55, ...camAtStop(g4, 2.30, 2.60, 3.85, 0.60) },
+  { t: 63.60, ...camAtStop(g4, 1.85, 2.48, 3.60, 0.60) },
+
+  // 06 Devuni Kadapa (64.34 -> 72.30)
+  { t: 65.10, ...camAtStop(g5, 2.15, 2.45, 3.55, 0.56) },
+  { t: 71.60, ...camAtStop(g5, 1.85, 2.35, 3.35, 0.56) },
+
+  // 07 Ameen Peer Dargah (72.30 -> 76.99)
+  { t: 72.95, ...camAtStop(g6, 2.15, 2.45, 3.55, 0.58) },
+  { t: 76.35, ...camAtStop(g6, 1.85, 2.35, 3.35, 0.58) },
+
+  // 08 Siddavatam Fort (76.99 -> 87.07)
+  { t: 77.75, ...camAtStop(g7, 2.35, 2.65, 3.90, 0.54) },
+  { t: 86.30, ...camAtStop(g7, 1.95, 2.50, 3.65, 0.54) },
+
+  // 09 Vontimitta (87.07 -> 93.94)
+  { t: 87.80, ...camAtStop(g8, 2.20, 2.50, 3.65, 0.58) },
+  { t: 93.25, ...camAtStop(g8, 1.85, 2.40, 3.45, 0.58) },
+
+  // 10 Madhavaram Handlooms (93.94 -> 96.64)
+  { t: 94.45, ...camAtStop(g9, 2.10, 2.35, 3.40, 0.48) },
+  { t: 96.25, ...camAtStop(g9, 1.80, 2.25, 3.20, 0.48) },
+
+  // 11 Nandalur (96.64 -> 103.26)
+  { t: 97.30, ...camAtStop(g10, 2.20, 2.50, 3.65, 0.58) },
+  { t: 102.60, ...camAtStop(g10, 1.85, 2.40, 3.45, 0.58) },
+
+  // 12 Tallapaka 108-Ft Statue (103.26 -> 110.32)
+  { t: 103.90, ...camAtStop(g11, 2.25, 2.65, 3.85, 0.72) },
+  { t: 109.70, ...camAtStop(g11, 1.90, 2.55, 3.60, 0.72) },
+
+  // Outro Complete 12/12 Real Satellite Panorama (110.32 -> 125.16)
+  { t: 111.50, px: 3.5, py: 78.0, pz: 88.0, lx: OVR_LX, ly: OVR_LY, lz: OVR_LZ },
+  { t: 125.16, px: 1.5, py: 79.5, pz: 89.5, lx: OVR_LX, ly: OVR_LY, lz: OVR_LZ },
+];
+
+function evalCam(t) {
+  let i = 0;
+  while (i < CAM_KEYS.length - 2 && t > CAM_KEYS[i + 1].t) i++;
+  const k0 = CAM_KEYS[i], k1 = CAM_KEYS[i + 1];
+  const u = smoothstep(k0.t, k1.t, t);
+  return {
+    px: lerp(k0.px, k1.px, u), py: lerp(k0.py, k1.py, u), pz: lerp(k0.pz, k1.pz, u),
+    lx: lerp(k0.lx, k1.lx, u), ly: lerp(k0.ly, k1.ly, u), lz: lerp(k0.lz, k1.lz, u),
+  };
+}
+
+function projectToScreen(v) {
+  const p = v.clone().project(camera);
+  return [(p.x * 0.5 + 0.5) * W, (-p.y * 0.5 + 0.5) * H];
+}
+
+function speechAmpAt(t) {
+  const env = window.VOICE_ENV || [];
+  const idx = Math.floor(t * 30);
+  if (idx >= 0 && idx < env.length) return env[idx];
+  return 0.12 + 0.08 * Math.sin(t * 9.5);
+}
+
+function drawPointerCallout(wp, title, sub, preferredSide = 1, accent = '#B45309') {
+  const [sx, sy] = projectToScreen(wp);
+  if (sy < 300 || sy > 1200 || sx < 40 || sx > W - 40) return;
+  ctx.save();
+  ctx.font = '800 17px system-ui, sans-serif';
+  const tw1 = ctx.measureText(title).width;
+  ctx.font = '700 14px system-ui, sans-serif';
+  const tw2 = ctx.measureText(sub).width;
+  const cw = Math.max(tw1, tw2) + 32;
+  const ch = 54;
+
+  let bx = clamp(sx + preferredSide * 44 - (preferredSide < 0 ? cw : 0), 48, W - cw - 48);
+  let by = clamp(sy - 96, 300, 1080);
+  if (bx + cw > 710 && by + ch > 1005) by = Math.min(by, 945);
+
+  const anchorX = bx + cw * 0.5;
+  const anchorY = by + ch;
+
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(anchorX, anchorY); ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath(); ctx.arc(sx, sy, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = accent; ctx.lineWidth = 3; ctx.stroke();
+
+  ctx.shadowColor = 'rgba(20, 24, 34, 0.22)';
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+  ctx.beginPath(); ctx.roundRect(bx, by, cw, ch, 10); ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = accent;
+  ctx.beginPath(); ctx.roundRect(bx, by, 7, ch, [10, 0, 0, 10]); ctx.fill();
+
+  ctx.fillStyle = '#14161B';
+  ctx.font = '800 17px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(title, bx + 16, by + 23);
+  ctx.fillStyle = '#475569';
+  ctx.font = '700 14px system-ui, sans-serif';
+  ctx.fillText(sub, bx + 16, by + 43);
+  ctx.restore();
+}
+
+function renderScene(t) {
+  const c = evalCam(t);
+  camera.position.set(c.px, c.py, c.pz);
+  camera.lookAt(c.lx, c.ly, c.lz);
+  camera.updateMatrixWorld();
+
+  // Keep dynamic directional shadow frustum sharp on whatever canyon/temple we're framing!
+  sun.target.position.set(c.lx, c.ly, c.lz);
+  sun.position.set(c.lx - 11, c.ly + 18, c.lz + 11);
+  sun.target.updateMatrixWorld();
+
+  // All 12 monuments stand populated from Frame 1 (zero empty map open!)
+  stops.forEach((st) => st.root.scale.setScalar(1));
+
+  const suvU = evalSuvU(t);
+  const suvPos = highwayCurve.getPoint(suvU);
+  const suvTan = highwayCurve.getTangent(suvU);
+  const suvy = terrainY(suvPos.x, suvPos.z) + 0.055;
+  suv.position.set(suvPos.x, suvy, suvPos.z);
+  suv.rotation.y = Math.atan2(-suvTan.z, suvTan.x);
+  suv.visible = t >= 8.00;
+
+  const drawIndexCount = Math.floor(suvU * GPS_SAMPLES) * 6;
+  gpsGeo.setDrawRange(0, Math.max(0, drawIndexCount));
+  gpsMesh.visible = suvU > 0.01;
+
+  let activeIndex = 0;
+  let activeStop = null;
+  stops.forEach((st, i) => {
+    if (t >= st.tOn) {
+      activeIndex = i + 1;
+      activeStop = st;
+    }
+  });
+
+  renderer.render(scene, camera);
+
+  // --- 6. Editorial HUD, Deep History Timeline Tag & Non-Follower Opening ---
+  ctx.clearRect(0, 0, W, H);
+  const isOutro = t >= 110.32;
+
+  ctx.save();
+  ctx.fillStyle = '#181A1F';
+  ctx.beginPath(); ctx.roundRect(48, 62, 470, 56, 28); ctx.fill();
+  ctx.fillStyle = '#D97706';
+  ctx.beginPath(); ctx.arc(82, 90, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#FAF7F0';
+  ctx.font = '800 22px system-ui, sans-serif';
+  ctx.fillText(isOutro ? '@DOTWHYFOLIO  |  DAY 3/28' : '@DOTWHYFOLIO  |  KADAPA 3D', 108, 98);
+
+  const countStr = String(activeIndex).padStart(2, '0');
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.strokeStyle = 'rgba(24,26,31,0.12)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.roundRect(646, 62, 386, 56, 28); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#181A1F';
+  ctx.font = '800 21px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(isOutro ? 'DAY 3 COMPLETE  •  12/12' : `KADAPA HISTORY  •  ${countStr}/12`, 839, 97);
+  ctx.restore();
+
+  const hudAccent = isOutro ? '#15803D' : (activeStop ? activeStop.accent : '#B45309');
+  const hudTitleTe = isOutro ? 'Day 3 • కడప 12/12 పూర్తి!' : (activeStop ? activeStop.titleTe : 'గ్రాండ్ క్యాన్యన్ నుండి కాలజ్ఞానం దాకా!');
+  const hudSubEn = isOutro ? 'DAY 3 COMPLETE  •  COMMENT NEXT DISTRICT!' : (activeStop ? `${activeStop.era}  •  ${activeStop.kmFromPrev}` : '1123 CE FORT TO 108-FT STATUE  •  REAL SATELLITE 3D');
+  const hudTag = isOutro ? 'SAVE ROUTE & COMMENT: ANANTAPUR NEXT?' : 'TRUE GPS ELEVATION TERRAIN & DEEP VERIFIED HISTORY';
+  const chars = [countStr[0], countStr[1], 'O', 'F', '1', '2'];
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(24,26,31,0.18)';
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetY = 8;
+  ctx.fillStyle = '#182235';
+  ctx.beginPath(); ctx.roundRect(48, 134, 984, 132, 22); ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 30px Ramabhadra, NotoSansTelugu, system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(hudTitleTe, 74, 184, 608);
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '700 17px system-ui, sans-serif';
+  ctx.fillText(hudSubEn, 74, 214, 608);
+
+  ctx.fillStyle = isOutro ? '#86EFAC' : '#FCD34D';
+  ctx.font = '800 16px system-ui, sans-serif';
+  ctx.fillText(hudTag, 74, 246, 608);
+
+  const tileW = 42, tileH = 60, gap = 7;
+  const startX = 1004 - (chars.length * (tileW + gap) + 12);
+  chars.forEach((ch, i) => {
+    const tx = startX + i * (tileW + gap);
+    const ty = 166;
+    ctx.fillStyle = i < 2 ? (isOutro ? '#DCFCE7' : '#FEF3C7') : '#FFFFFF';
+    ctx.beginPath(); ctx.roundRect(tx, ty, tileW, tileH, 9); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.12)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(tx, ty + tileH / 2); ctx.lineTo(tx + tileW, ty + tileH / 2); ctx.stroke();
+    ctx.fillStyle = '#14161B';
+    ctx.font = '900 32px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(ch, tx + tileW / 2, ty + 42);
+  });
+  ctx.restore();
+
+  // Wide-spaced non-overlapping panorama pins cleanly projected across real Kadapa GPS coordinates!
+  if ((t >= 5.80 && t < 8.10) || isOutro) {
+    const placedBoxes = [];
+    const customShift = {
+      0: [0, -34],
+      1: [0, -34],
+      2: [-15, -34],
+      3: [-25, -30],
+      4: [-10, 32],
+      5: [42, -38],
+      6: [-85, 28],
+      7: [0, -34],
+      8: [-95, -18],
+      9: [-125, -4],
+      10: [-155, 16],
+      11: [-190, 26],
+    };
+    stops.forEach((st) => {
+      const wp = new THREE.Vector3(st.anchor.x + st.labelOffset[0], st.anchor.y + 0.65, st.anchor.z + st.labelOffset[2]);
+      const [sx, sy] = projectToScreen(wp);
+      if (sy < 305 || sy > 1220) return;
+      ctx.save();
+      ctx.font = '800 14px system-ui, sans-serif';
+      const bw = ctx.measureText(st.titleEn).width + 20;
+      const [ox, oy] = customShift[st.idx] || [0, -34];
+      let bx = clamp(sx - bw / 2 + ox, 34, W - bw - 34);
+      let by = clamp(sy + oy, 305, 1180);
+      if (bx + bw > 725 && by + 28 > 1030) bx = Math.min(bx, 725 - bw - 14);
+      for (const prev of placedBoxes) {
+        if (Math.abs(bx - prev.x) < (bw + prev.w) * 0.48 && Math.abs(by - prev.y) < 31) {
+          by = prev.y + (by >= prev.y ? 33 : -33);
+        }
+      }
+      placedBoxes.push({ x: bx, y: by, w: bw });
+      ctx.strokeStyle = st.accent; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(bx + bw / 2, by + 14); ctx.stroke();
+      ctx.fillStyle = 'rgba(20, 24, 34, 0.90)';
+      ctx.beginPath(); ctx.roundRect(bx, by, bw, 28, 8); ctx.fill();
+      ctx.strokeStyle = st.accent; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.fillStyle = '#FFFFFF'; ctx.textAlign = 'left'; ctx.fillText(st.titleEn, bx + 10, by + 19);
+      ctx.restore();
+    });
+  } else if (activeStop && activeStop.callouts) {
+    activeStop.callouts.forEach(c => drawPointerCallout(c.wp, c.title, c.sub, c.side, activeStop.accent));
+  }
+
+  window.DotWhyAvatar.draw(ctx, 860, 1175, 96, t, speechAmpAt(t), {
+    label: '@DOTWHYFOLIO',
+    accent: hudAccent,
+  });
+
+  window.CurioUI.drawSubtitlePill(ctx, t, window.CUES);
+
+  let cardTitle = 'వైఎస్ఆర్ కడప 12 చరిత్ర స్థానాలు';
+  let cardTe = 'గండికోట • బ్రహ్మంగారి మఠం • సిద్ధవటం • తాళ్లపాక';
+  let cardEn = 'REAL SATELLITE + SRTM ELEVATION MAP  •  28 DAYS AP TOUR';
+  if (activeStop && !isOutro) {
+    cardTitle = activeStop.titleTe;
+    cardTe = `${activeStop.titleEn} — ${activeStop.sub}`;
+    cardEn = `${activeStop.era}  •  STOP ${countStr}/12`;
+  } else if (isOutro) {
+    cardTitle = 'Day 3 • కడప 12/12 పూర్తి!';
+    cardTe = 'షేర్ చేసి డే 4 లో అనంతపురం కావాలా కామెంట్ చేయండి!';
+    cardEn = 'COMMENT YOUR DAY 4 DISTRICT BELOW  •  @DOTWHYFOLIO';
+  }
+  window.CurioUI.drawInfoCard(ctx, 54, H - 255, W - 108, cardTitle, cardTe, cardEn, hudAccent, 1);
+}
+
+window.render = (t) => { renderScene(clamp(t, 0, window.DUR)); };
+Promise.all([
+  document.fonts.ready,
+  new Promise(resolve => {
+    const waitTex = () => {
+      if (satTexReady || (satTex.image && satTex.image.complete)) resolve();
+      else setTimeout(waitTex, 30);
+    };
+    waitTex();
+  })
+]).then(() => {
+  window.render(0);
+  window.READY = true;
+});
+</script>
+</body>
+</html>

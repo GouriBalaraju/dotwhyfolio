@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face { font-family: 'Ramabhadra'; src: url('./fonts/Ramabhadra-Regular.ttf') format('truetype'); font-weight: 400 900; font-display: swap; }
+  @font-face { font-family: 'NotoSansTelugu'; src: url('./fonts/NotoSansTelugu.ttf') format('truetype'); font-weight: 100 900; font-display: swap; }
+  @font-face { font-family: 'TiroTelugu'; src: url('./fonts/TiroTelugu-Regular.ttf') format('truetype'); font-weight: 400 700; font-display: swap; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #B5D1E8; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="./assets/map_data.js"></script>
+<script src="./cover_config.js"></script>
+<script>
+(() => {
+  const W = 1080, H = 1920;
+  const c = document.getElementById('c');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const Q = new URLSearchParams(location.search);
+  const cfg = Object.assign({
+    badge: 'DOTWHYFOLIO  ·  NEW REEL',
+    hudLeft: '',
+    hudTiles: ['+', '5', ':', '3', '0'],
+    hudSuffix: 'UTC',
+    title1: 'భారతదేశంలో',
+    title2: 'అసలు రహస్యం ఏంటి?',
+    en: 'THE HIDDEN SCIENCE',
+    pill: 'పూర్తి కథ రీల్ లో చూడండి!',
+    lon: 81.5,
+    lat: 21.5,
+    spanLon: 34.0,
+    pinLon: 82.5,
+    pinLat: 25.44,
+    meridianLon: null
+  }, window.COVER_CONFIG || {});
+
+  for (const k of ['badge', 'title1', 'title2', 'en', 'pill', 'hudSuffix']) {
+    if (Q.get(k)) cfg[k] = Q.get(k);
+  }
+  if (Q.get('lon')) cfg.lon = +Q.get('lon');
+  if (Q.get('lat')) cfg.lat = +Q.get('lat');
+  if (Q.get('spanLon')) cfg.spanLon = +Q.get('spanLon');
+  if (Q.get('tiles')) cfg.hudTiles = Q.get('tiles').split(',');
+
+  const FONT_TE = cfg.fontTe || '"Ramabhadra", "NotoSansTelugu", "Kohinoor Telugu", "Telugu Sangam MN", sans-serif';
+  const FONT_BODY_TE = cfg.fontBodyTe || '"NotoSansTelugu", "Kohinoor Telugu", sans-serif';
+  const FONT_LAT = '-apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+  const PAL = {
+    ocean: '#B5D1E8', coast: '#89B0D0', landOther: '#F2EEE5', landIndia: '#E6E0CE',
+    ink: '#1C1B19', muted: '#5A554C', navy: '#1E2B3E', crimson: '#D91E2A',
+    cardBg: '#FAF8F4', white: '#FFFFFF'
+  };
+
+  function mercY(lat) {
+    const rad = Math.max(-80, Math.min(80, lat)) * Math.PI / 180;
+    return Math.log(Math.tan(Math.PI / 4 + rad / 2)) * 180 / Math.PI;
+  }
+
+  window.DUR = 1;
+  window.render = () => {
+    const pxPerDeg = W / cfg.spanLon;
+    const cyMerc = mercY(cfg.lat);
+    const proj = (lon, lat) => [
+      W * 0.5 + (lon - cfg.lon) * pxPerDeg,
+      H * 0.56 - (mercY(lat) - cyMerc) * pxPerDeg
+    ];
+
+    ctx.fillStyle = PAL.ocean;
+    ctx.fillRect(0, 0, W, H);
+
+    for (const country of (window.WORLD_MAP || [])) {
+      const isIndia = country.id === 'IND';
+      ctx.save();
+      ctx.beginPath();
+      for (const ring of country.polys) {
+        for (let i = 0; i < ring.length; i++) {
+          const [px, py] = proj(ring[i][0], ring[i][1]);
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      }
+      ctx.fillStyle = isIndia ? PAL.landIndia : PAL.landOther;
+      ctx.fill();
+      ctx.strokeStyle = isIndia ? '#7B7364' : PAL.coast;
+      ctx.lineWidth = isIndia ? 2.8 : 1.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (cfg.meridianLon !== null) {
+      const [mx] = proj(cfg.meridianLon, 22);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(217, 30, 42, 0.25)'; ctx.lineWidth = 16;
+      ctx.beginPath(); ctx.moveTo(mx, 0); ctx.lineTo(mx, H); ctx.stroke();
+      ctx.strokeStyle = PAL.navy; ctx.lineWidth = 4.5;
+      ctx.beginPath(); ctx.moveTo(mx, 0); ctx.lineTo(mx, H); ctx.stroke();
+      ctx.restore();
+    }
+
+    if (cfg.pinLon !== null && cfg.pinLat !== null) {
+      const [gx, gy] = proj(cfg.pinLon, cfg.pinLat);
+      ctx.save();
+      ctx.fillStyle = 'rgba(217, 30, 42, 0.22)';
+      ctx.beginPath(); ctx.arc(gx, gy, 34, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = PAL.crimson;
+      ctx.beginPath(); ctx.arc(gx, gy, 13, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    const wash = ctx.createRadialGradient(W / 2, 740, 80, W / 2, 740, 560);
+    wash.addColorStop(0, 'rgba(242, 238, 229, 0.72)');
+    wash.addColorStop(1, 'rgba(242, 238, 229, 0.0)');
+    ctx.fillStyle = wash;
+    ctx.fillRect(0, 260, W, 1100);
+
+    // 1. Series Badge (y = 445)
+    ctx.save();
+    ctx.shadowColor = 'rgba(20,22,24,0.16)'; ctx.shadowBlur = 16; ctx.shadowOffsetY = 6;
+    ctx.fillStyle = PAL.crimson;
+    ctx.beginPath(); ctx.roundRect(W / 2 - 235, 445, 470, 52, 26); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = PAL.white; ctx.font = `800 22px ${FONT_LAT}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(cfg.badge, W / 2, 472);
+
+    // 2. HUD Strip (y = 528)
+    const chars = cfg.hudTiles || ['+', '5', ':', '3', '0'];
+    const tilesW = chars.reduce((s, ch) => s + (ch === ':' ? 22 : 66), 0);
+    const boxW = Math.max(460, tilesW + 140), boxH = 114;
+    const bx = (W - boxW) / 2, by = 528;
+    ctx.save();
+    ctx.shadowColor = 'rgba(15,22,34,0.28)'; ctx.shadowBlur = 22; ctx.shadowOffsetY = 8;
+    ctx.fillStyle = PAL.navy;
+    ctx.beginPath(); ctx.roundRect(bx, by, boxW, boxH, 16); ctx.fill();
+    ctx.restore();
+
+    let tx = bx + 36;
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      if (ch === ':') {
+        ctx.fillStyle = '#F8FAFC'; ctx.font = `700 42px ${FONT_LAT}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(':', tx + 8, by + 57); tx += 22; continue;
+      }
+      ctx.fillStyle = '#F6F3EC';
+      ctx.beginPath(); ctx.roundRect(tx, by + 21, 56, 72, 8); ctx.fill();
+      ctx.fillStyle = PAL.ink; ctx.font = `800 42px ${FONT_LAT}`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(ch, tx + 28, by + 58);
+      tx += 66;
+    }
+    ctx.fillStyle = '#E2E8F0'; ctx.font = `800 24px ${FONT_LAT}`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(cfg.hudSuffix, tx + 8, by + 58);
+
+    // 3. Hero Card (y = 676..950 — centered in 1:1 & 4:5 grid safe zone)
+    const cw = 860, ch = 274, cx = (W - cw) / 2, cy = 676;
+    ctx.save();
+    ctx.shadowColor = 'rgba(20, 22, 24, 0.20)'; ctx.shadowBlur = 28; ctx.shadowOffsetY = 10;
+    ctx.fillStyle = PAL.cardBg;
+    ctx.beginPath(); ctx.roundRect(cx, cy, cw, ch, 22); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = PAL.crimson;
+    ctx.beginPath(); ctx.roundRect(cx, cy, 14, ch, [22, 0, 0, 22]); ctx.fill();
+
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = PAL.ink; ctx.font = `800 62px ${FONT_TE}`;
+    ctx.fillText(cfg.title1, W / 2 + 6, cy + 78, 790);
+    ctx.fillStyle = PAL.crimson; ctx.font = `800 68px ${FONT_TE}`;
+    ctx.fillText(cfg.title2, W / 2 + 6, cy + 162, 790);
+    ctx.fillStyle = PAL.muted; ctx.font = `700 22px ${FONT_LAT}`;
+    ctx.fillText(cfg.en, W / 2 + 6, cy + 232, 790);
+
+    // 4. Bottom Hook Sub-pill (y = 984)
+    const pw = 660, ph = 64, px = (W - pw) / 2, py = 984;
+    ctx.save();
+    ctx.shadowColor = 'rgba(20, 22, 24, 0.14)'; ctx.shadowBlur = 16; ctx.shadowOffsetY = 6;
+    ctx.fillStyle = PAL.navy;
+    ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 32); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#FBBF24'; ctx.font = `700 26px ${FONT_BODY_TE}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(cfg.pill, W / 2, py + 33, 610);
+  };
+  (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => { window.READY = true; });
+})();
+</script>
+</body>
+</html>

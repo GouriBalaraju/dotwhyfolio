@@ -1,0 +1,21 @@
+window.CUES = [
+  { t0: 0.00,  t1: 3.10,  text: "Meeru Kurnool ante oka Kondareddy Buruju anukunte porapaate!" },
+  { t0: 3.10,  t1: 6.55,  text: "Baahubali shooting jarigina sahaja rathi adavi nundi, ekanga" },
+  { t0: 6.55,  t1: 9.10,  text: "yedu kondalapai 50 km kota daaka" },
+  { t0: 9.10,  t1: 14.00, text: "okka rojulo chuttesey Kurnool lo 6 adbhutalu real 3D lo chooddam!" },
+  { t0: 14.00, t1: 18.68, text: "Mana ride NH-40 lo unna Orvakal Rock Garden tho start avutundi!" },
+  { t0: 18.68, t1: 22.12, text: "1000 ekarallo sahajanga erpadina ee quartz ralla madhya" },
+  { t0: 22.12, t1: 26.02, text: "neeti kuntalu chooste Baahubali shooting ikkade enduko ardham avutundi!" },
+  { t0: 26.02, t1: 29.65, text: "Daaniki pakkane Ketavaram guhalu — lopaliki velte..." },
+  { t0: 29.65, t1: 35.28, text: "10,000 ellanati manushulu vesina erra rathi chitralu ippatiki alage unnayi!" },
+  { t0: 35.28, t1: 39.00, text: "Ika Kurnool city madhyalo 1530 lo Vijayanagara rajulu kattina" },
+  { t0: 39.00, t1: 42.42, text: "moodu antastula Kondareddy Buruju kanipistundi!" },
+  { t0: 42.42, t1: 47.34, text: "Tungabhadra kindanunchi Gadwal daaka rahasya soranga kathalu vinipistayi!" },
+  { t0: 47.34, t1: 50.58, text: "Konchem munduku velte 1919 lo kattina rathi arch-la" },
+  { t0: 50.58, t1: 55.32, text: "Cole Centennial Church manalni 100 ella venakki teesukeltundi!" },
+  { t0: 55.32, t1: 58.49, text: "Ikaditho aipoledu... paschima vaipu Adoniki velte asalu surprise!" },
+  { t0: 58.49, t1: 65.80, text: "7 granite kondalapai 12 sub-forts tho 50 km paiga godalu unna Adoni Kota!" },
+  { t0: 65.80, t1: 70.32, text: "Pakkane palarathi shikharalatho Mahaveera Swamy Jaina alayam!" },
+  { t0: 70.32, t1: 76.82, text: "Ide Kurnool 6-stop 3D route — AP 28 jillala series lo Day 2 poorthi!" },
+  { t0: 76.82, t1: 81.04, text: "Mee Kurnool friends ku share chesi next ye jilla kaavalo comment cheyandi!" }
+];

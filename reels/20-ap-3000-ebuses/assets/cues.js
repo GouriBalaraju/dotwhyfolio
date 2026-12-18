@@ -1,0 +1,45 @@
+window.CUES = [
+  { t0: 0.00, t1: 1.85, text: "Mee patha diesel RTC bus..." },
+  { t0: 1.85, t1: 3.54, text: "...ippudu pothundi!" },
+  { t0: 3.54, t1: 5.33, text: "Dec 2027 lopu Andhra Pradesh ki" },
+  { t0: 5.33, t1: 6.87, text: "3,000 AC electric & CNG buses!" },
+
+  { t0: 6.87, t1: 8.29, text: "Idi utti maata kaadu." },
+  { t0: 8.29, t1: 10.60, text: "1,050 buses ippude sanction ayyayi!" },
+  { t0: 10.60, t1: 11.96, text: "Ye jillaku enni vachayo," },
+  { t0: 11.96, t1: 13.73, text: "lopala ela work avthayo chooddam." },
+
+  { t0: 13.73, t1: 15.90, text: "Motham 3,000 lo 3 parts unnayi:" },
+  { t0: 15.90, t1: 19.69, text: "1st PM e-Bus Sewa: 1,050 buses!" },
+  { t0: 19.69, t1: 22.40, text: "Vizag, Vijayawada, Guntur," },
+  { t0: 22.40, t1: 23.33, text: "Nellore — 100 buses each!" },
+  { t0: 23.33, t1: 27.03, text: "Amaravati, Kakinada, Rajahmundry," },
+  { t0: 27.03, t1: 28.94, text: "Kurnool, Kadapa, Anantapur," },
+  { t0: 28.94, t1: 31.78, text: "Tirupati city — 50 each (750)." },
+  { t0: 31.78, t1: 33.34, text: "+ Tirumala Ghat ki 300 e-buses!" },
+
+  { t0: 33.34, t1: 36.14, text: "Migilina 1,950 buses ekkada?" },
+  { t0: 36.14, t1: 38.89, text: "29 depots ki 1,450 e-bus tenders," },
+  { t0: 38.89, t1: 41.75, text: "Godavari Pushkarams: 500 AC CNG!" },
+  { t0: 41.75, t1: 44.11, text: "APSRTC 3 color coding system:" },
+  { t0: 44.11, t1: 46.38, text: "RED: Long-route Super Luxury," },
+  { t0: 46.38, t1: 47.84, text: "GREEN: City & Local EVs," },
+  { t0: 47.84, t1: 50.15, text: "BLUE: Inter-city AC Express!" },
+  { t0: 50.15, t1: 52.15, text: "Color choosi route cheppeyachu!" },
+
+  { t0: 52.15, t1: 54.71, text: "Bus lopala engineering choodandi:" },
+  { t0: 54.71, t1: 55.93, text: "Floor kinda heavy LFP battery" },
+  { t0: 55.93, t1: 59.47, text: "1 charge tho 160-180 km range!" },
+  { t0: 59.47, t1: 62.40, text: "Tirumala ghat dige tappudu..." },
+  { t0: 62.40, t1: 64.90, text: "Regenerative Braking tho" },
+  { t0: 64.90, t1: 67.27, text: "malli battery recharge avthundi!" },
+  { t0: 67.27, t1: 68.91, text: "Depot fast charger 1.5-4 hrs full!" },
+
+  { t0: 68.91, t1: 70.80, text: "Okko e-bus price ~₹2 Crore." },
+  { t0: 70.80, t1: 72.94, text: "GCC model tho ~₹50/km matrame!" },
+  { t0: 72.94, t1: 76.17, text: "No engine heat, silent AC ride," },
+  { t0: 76.17, t1: 78.18, text: "1,050 buses lo wheelchair lift!" },
+  { t0: 78.18, t1: 80.88, text: "Zero tailpipe smoke, full comfort." },
+  { t0: 80.88, t1: 83.71, text: "Mee district & route comment cheyyandi!" },
+  { t0: 83.71, t1: 85.78, text: "Follow & share with your friends!" }
+];

@@ -1,0 +1,712 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>DotWhyFolio | Reel 7 — Jwalapuram 74,000-Year Toba Ash (2D Atlas + 3D)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #B5D1E8;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  .stage { position: relative; width: 100%; height: 100%; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/",
+    "lemo/lib": "/core/lib.js"
+  }
+}
+</script>
+</head>
+<body>
+<div class="stage">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <canvas id="hud" width="1080" height="1920"></canvas>
+</div>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./assets/curio_ui.js"></script>
+<script src="./assets/cues.js"></script>
+<script type="module">
+import * as THREE from 'three';
+import { clamp, lerp, seg, ss, eo, track } from 'lemo/lib';
+import {
+  buildJwalapuramMaterials,
+  buildJwalapuramTrench,
+  buildTobaVolcano,
+  buildBelumCavern,
+} from './assets/jwalapuram_3d.js';
+
+const UI = window.CurioUI;
+const {
+  W, H, PAL, FONT_TE, FONT_LAT,
+  evalCam, makeProjector, drawMap,
+  drawRoundRect, drawShadowCard, drawSplitFlapHUD,
+  drawInfoCard, drawSubtitlePill, drawBrandBadge
+} = UI;
+
+// 143.89s Rayalaseema voiceover + 0.81s outro hold
+window.DUR = 144.7;
+
+window.EV = [
+  { t: 0.25,   type: 'flip' },   // Opening Hook
+  { t: 12.60,  type: 'whoosh' }, // Transition to Reels 1-3 2D Atlas (Nandyal/Jwalapuram)
+  { t: 22.80,  type: 'whoosh' }, // 2D Bay of Bengal sweep -> Lake Toba (2,672 km)
+  { t: 28.10,  type: 'ding' },   // Lake Toba pin lock
+  { t: 33.40,  type: 'thump' },  // 3D Mount Toba Caldera Super-Eruption!
+  { t: 40.60,  type: 'whoosh' }, // Back to 2D Atlas Ash Cloud Drift
+  { t: 52.20,  type: 'whoosh' }, // Dive into 3D Jwalapuram Trench (2.5m deposit)
+  { t: 65.50,  type: 'flip' },   // 2D Bottleneck Extinction Graph
+  { t: 79.20,  type: 'whoosh' }, // 3D Petraglia & Korisettar 2007 Trench Inspection
+  { t: 86.50,  type: 'ding' },   // Tools BELOW the ash!
+  { t: 92.00,  type: 'ding' },   // Tools ABOVE the ash!
+  { t: 111.50, type: 'whoosh' }, // 2D Trilogy Card Strip (Ep 1 -> Ep 2 -> Ep 3)
+  { t: 126.90, type: 'thump' },  // 3D Belum Caves Karst Tease (Ep 4)
+  { t: 138.00, type: 'ding' },   // Comment BELUM CTA
+];
+
+// ------------------------------------------------------------------
+// 1) THREE.JS 3D WORLD SETUP (Lemo-Opuscar Format)
+// ------------------------------------------------------------------
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const hud = hudCanvas.getContext('2d');
+
+const renderer = new THREE.WebGLRenderer({
+  canvas: glCanvas,
+  antialias: true,
+  preserveDrawingBuffer: true,
+  powerPreference: 'high-performance',
+});
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#DDE6EC');
+scene.fog = new THREE.Fog('#DDE6EC', 85, 240);
+
+const skyGeo = new THREE.SphereGeometry(320, 24, 16);
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  uniforms: {
+    topColor: { value: new THREE.Color('#BAD2E4') },
+    midColor: { value: new THREE.Color('#E3EAEF') },
+    botColor: { value: new THREE.Color('#ECE1CD') },
+  },
+  vertexShader: `varying vec3 vWorld; void main(){ vec4 p = modelMatrix * vec4(position,1.0); vWorld = p.xyz; gl_Position = projectionMatrix * viewMatrix * p; }`,
+  fragmentShader: `
+    varying vec3 vWorld; uniform vec3 topColor, midColor, botColor;
+    void main(){
+      float h = normalize(vWorld).y;
+      vec3 c = h > 0.08 ? mix(midColor, topColor, smoothstep(0.08, 0.55, h)) : mix(botColor, midColor, smoothstep(-0.15, 0.08, h));
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
+scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+const camera = new THREE.PerspectiveCamera(44, W / H, 0.25, 620);
+scene.add(new THREE.HemisphereLight('#F6F9FC', '#B09C7E', 1.04));
+
+const sun = new THREE.DirectionalLight('#FFF5E2', 2.2);
+sun.position.set(-20, 35, 32);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 2;
+sun.shadow.camera.far = 140;
+sun.shadow.camera.left = -28;
+sun.shadow.camera.right = 28;
+sun.shadow.camera.top = 28;
+sun.shadow.camera.bottom = -22;
+sun.shadow.bias = -0.00045;
+scene.add(sun);
+
+const fillLight = new THREE.DirectionalLight('#C8DCF0', 0.65);
+fillLight.position.set(24, 14, -18);
+scene.add(fillLight);
+
+const mats = buildJwalapuramMaterials();
+const trenchBuilt = buildJwalapuramTrench(mats);
+const volcanoBuilt = buildTobaVolcano(mats);
+const belumBuilt = buildBelumCavern(mats);
+
+scene.add(trenchBuilt.group);
+scene.add(volcanoBuilt.group);
+scene.add(belumBuilt.group);
+
+const cam3DSpline = track([
+  // 3D Hook (0..12.6s): Valley soil surface tilt down onto white 2.5m Toba ash face
+  [0.0,   [  0.0,  15.5,  38.0,   0.0,  7.0,  0.0, 44]],
+  [6.0,   [  9.5,  10.0,  43.0,   0.0,  3.6,  2.0, 44]],
+  [12.6,  [ 12.0,   7.5,  42.0,   0.0,  2.8,  4.0, 44]],
+
+  // 3D Mount Toba Caldera Eruption (33.0..41.0s)
+  [33.4,  [  0.0,   9.5,  36.0,   0.0,  6.5,  0.0, 44]],
+  [37.5,  [ 11.0,  11.5,  34.0,   0.0,  7.2,  0.0, 44]],
+  [40.6,  [ 15.0,  14.0,  38.0,   0.0,  8.0,  0.0, 44]],
+
+  // 3D Jwalapuram 2.5m Ash Accumulation + Meter Scale (52.0..65.6s)
+  [52.2,  [-12.0,   6.0,  34.0,  -2.5,  2.8,  7.2, 44]],
+  [58.5,  [ -4.5,   4.8,  30.5,  -2.0,  2.8,  7.4, 43]],
+  [65.5,  [  2.0,   5.2,  34.0,   0.0,  2.8,  7.0, 44]],
+
+  // 3D Excavation Tools BELOW & ABOVE the Ash! (79.2..111.5s)
+  [79.2,  [-10.0,   4.0,  33.0,   0.0,  2.6,  7.2, 44]],
+  [87.0,  [ -2.0,   1.8,  29.5,   0.0,  0.4,  7.6, 43]], // Look low at Pre-Ash Tools + Bottom Border
+  [93.5,  [  3.5,   5.6,  29.0,   0.5,  4.2,  7.6, 43]], // Track up across white ash to Post-Ash Tools!
+  [104.0, [ 10.5,   7.2,  32.5,   1.2,  3.8,  6.5, 44]],
+  [111.5, [ 14.0,   8.0,  36.0,   0.0,  3.4,  4.0, 44]],
+
+  // 3D Episode 4 Tease: Belum Caves Underground Stalactite Cavern (126.9..144.7s)
+  [126.9, [ -8.0,   2.8,  29.5,   0.0,  2.4,  0.0, 45]],
+  [135.5, [  0.0,   2.4,  28.0,   0.0,  2.4,  0.0, 45]],
+  [144.7, [  7.5,   2.8,  29.0,   0.0,  2.4,  0.0, 45]],
+]);
+
+// ------------------------------------------------------------------
+// 2) REELS 1–3 SIGNATURE 2D CURIO ATLAS KEYFRAMES (drawMap Mercator)
+// ------------------------------------------------------------------
+const ATLAS_KEYS = [
+  // Nandyal / Jwalapuram Reveal (12.6..22.8s)
+  { t: 12.6,  lon: 78.6, lat: 15.8, spanLon: 18.0 },
+  { t: 22.8,  lon: 79.2, lat: 15.4, spanLon: 16.5 },
+  // Sweep SE across Bay of Bengal to Lake Toba (22.8..33.4s)
+  { t: 25.0,  lon: 84.0, lat: 12.2, spanLon: 26.0 },
+  { t: 33.4,  lon: 89.2, lat:  9.0, spanLon: 33.5 },
+  // Hold/sweep NW Ash Plume across Bay of Bengal (40.5..52.2s)
+  { t: 40.5,  lon: 90.0, lat:  8.5, spanLon: 33.0 },
+  { t: 52.2,  lon: 82.0, lat: 13.8, spanLon: 24.0 },
+  // Scientific Bottleneck Hypothesis Card Backdrop (65.5..79.2s)
+  { t: 65.5,  lon: 84.5, lat: 12.0, spanLon: 32.0 },
+  { t: 79.2,  lon: 82.0, lat: 14.0, spanLon: 26.0 },
+  // Trilogy Strip Backdrop centered over Banaganapalle (111.5..126.9s)
+  { t: 111.5, lon: 78.8, lat: 15.8, spanLon: 18.5 },
+  { t: 126.9, lon: 78.5, lat: 15.5, spanLon: 16.0 },
+];
+
+const PT_JWALAPURAM = [78.13, 15.32];
+const PT_TOBA       = [98.87,  2.68];
+
+const tmpV = new THREE.Vector3();
+function projectPin(wx, wy, wz) {
+  tmpV.set(wx, wy, wz).project(camera);
+  if (tmpV.z > 1) return null;
+  return [(tmpV.x * 0.5 + 0.5) * W, (-tmpV.y * 0.5 + 0.5) * H];
+}
+
+function drawPinTag(ctx, x, y, title, sub, accent = PAL.crimson, alpha = 1) {
+  if (alpha <= 0.02 || x < 90 || x > W - 90 || y < 320 || y > 1250) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `700 22px ${FONT_TE}`;
+  const tw1 = ctx.measureText(title).width;
+  ctx.font = `600 16px ${FONT_LAT}`;
+  const tw2 = sub ? ctx.measureText(sub).width : 0;
+  const bw = Math.max(tw1, tw2) + 34;
+  const bh = sub ? 74 : 44;
+  const bx = clamp(x - bw * 0.5, 48, W - 48 - bw);
+  const by = clamp(y - bh - 26, 348, 1180);
+
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x, by + bh);
+  ctx.stroke();
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.arc(x, y, 7, 0, Math.PI * 2);
+  ctx.fill();
+
+  drawShadowCard(ctx, bx, by, bw, bh, 12, '#FFFDF7', 'rgba(20, 28, 36, 0.25)');
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 2.5;
+  drawRoundRect(ctx, bx, by, bw, bh, 12);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#182430';
+  ctx.font = `700 22px ${FONT_TE}`;
+  ctx.fillText(title, bx + bw * 0.5, by + 30);
+  if (sub) {
+    ctx.fillStyle = accent;
+    ctx.font = `700 15px ${FONT_LAT}`;
+    ctx.fillText(sub, bx + bw * 0.5, by + 58);
+  }
+  ctx.restore();
+}
+
+function spring(x) {
+  const u = clamp(x, 0, 1);
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  return 1 - Math.exp(-7.5 * u) * Math.cos(10.5 * u);
+}
+
+function drawStratigraphyHUD(ctx, t) {
+  // Remocn depth & excavation proof telemetry strip (52..65.5s & 79.5..111.5s) at y = 1138..1240
+  const a1 = ss(seg(t, 52.4, 53.6)) * (1 - ss(seg(t, 65.0, 65.8)));
+  const a2 = ss(seg(t, 79.4, 80.6)) * (1 - ss(seg(t, 111.0, 112.0)));
+  const vis = Math.max(a1, a2);
+  if (vis <= 0.02) return;
+
+  const s = spring(a2 > a1 ? seg(t, 79.4, 81.2) : seg(t, 52.4, 54.0));
+  const items = [
+    { lbl: 'ASH LAYER DEPTH', val: '2.5 m / ~8 FT', col: '#D91E2A', active: true },
+    { lbl: 'BELOW & ABOVE ASH', val: 'STONE TOOLS', col: '#16803C', active: t >= 80.0 },
+    { lbl: '74K TOBA WINTER', val: 'SURVIVED ✓', col: '#0EA5E9', active: t >= 90.0 },
+  ];
+  const bw = 312, gap = 22, y = 1138;
+  const startX = (W - (bw * 3 + gap * 2)) / 2;
+  ctx.save();
+  items.forEach((it, i) => {
+    const x = startX + i * (bw + gap);
+    ctx.save();
+    ctx.globalAlpha = vis * clamp(s, 0.05, 1) * (it.active ? 1.0 : 0.35);
+    drawShadowCard(ctx, x, y, bw, 98, 18, 'rgba(18, 28, 42, 0.92)', 1);
+    drawRoundRect(ctx, x, y, bw, 98, 18);
+    ctx.strokeStyle = it.active ? it.col : 'rgba(148,163,184,0.3)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = `700 14px ${FONT_LAT}`;
+    ctx.fillText(it.lbl, x + bw / 2, y + 34);
+    ctx.fillStyle = it.active ? '#FFFFFF' : '#94A3B8';
+    ctx.font = `900 28px ${FONT_LAT}`;
+    ctx.fillText(it.val, x + bw / 2, y + 74);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+/** Draws Reels 1–3 style dashed curved flight/ash trajectory across 2D Mercator Map */
+function drawFlightArc(ctx, p1, p2, progress, labelText, color = PAL.crimson) {
+  ctx.save();
+  const mx = (p1[0] + p2[0]) * 0.5 + 40;
+  const my = (p1[1] + p2[1]) * 0.5 - 170;
+
+  // Faint full reference guide
+  ctx.strokeStyle = 'rgba(217, 30, 42, 0.22)';
+  ctx.lineWidth = 4;
+  ctx.setLineDash([10, 10]);
+  ctx.beginPath();
+  ctx.moveTo(p1[0], p1[1]);
+  ctx.quadraticCurveTo(mx, my, p2[0], p2[1]);
+  ctx.stroke();
+
+  // Active animated trajectory
+  if (progress > 0.01) {
+    const steps = 40;
+    const maxS = Math.max(1, Math.floor(steps * progress));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 6;
+    ctx.setLineDash([14, 10]);
+    ctx.beginPath();
+    let tip = p1;
+    for (let i = 0; i <= maxS; i++) {
+      const s = i / steps;
+      const qx = (1 - s) * (1 - s) * p1[0] + 2 * (1 - s) * s * mx + s * s * p2[0];
+      const qy = (1 - s) * (1 - s) * p1[1] + 2 * (1 - s) * s * my + s * s * p2[1];
+      if (i === 0) ctx.moveTo(qx, qy);
+      else ctx.lineTo(qx, qy);
+      tip = [qx, qy];
+    }
+    ctx.stroke();
+
+    // Moving ash/distance pill at mid-arc (auto-sized width so text never clips!)
+    ctx.setLineDash([]);
+    ctx.font = `800 22px ${FONT_LAT}`;
+    const bw = Math.max(220, ctx.measureText(labelText).width + 44);
+    const bh = 48;
+    const lx = clamp(mx - bw * 0.5, 48, W - 48 - bw);
+    const ly = clamp(my - 32, 330, 1180);
+    drawShadowCard(ctx, lx, ly, bw, bh, 12, '#1E2B3E', 'rgba(0,0,0,0.22)');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.fillText(labelText, lx + bw * 0.5, ly + 32);
+
+    // Moving tip pulse
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(tip[0], tip[1], 10, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Draws Reels 1–3 style Bottleneck Timeline Graphic Card (65.5..79.2s) */
+function drawBottleneckGraphic(ctx, t, alpha) {
+  if (alpha <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const cx = 80, cy = 420, cw = W - 160, ch = 520;
+  drawShadowCard(ctx, cx, cy, cw, ch, 22, '#FAF8F4', 'rgba(22, 35, 59, 0.24)');
+  ctx.strokeStyle = '#D91E2A';
+  ctx.lineWidth = 4;
+  drawRoundRect(ctx, cx, cy, cw, ch, 22);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#1E2B3E';
+  ctx.font = `800 32px ${FONT_TE}`;
+  ctx.fillText('టోబా అగ్నిపర్వత విలయ సిద్ధాంతం?', cx + cw * 0.5, cy + 62);
+  ctx.fillStyle = '#6A655C';
+  ctx.font = `700 18px ${FONT_LAT}`;
+  ctx.fillText('OLD HYPOTHESIS: "TOBA CATASTROPHE BOTTLENECK" (~74,000 YRS BP)', cx + cw * 0.5, cy + 100);
+
+  // Axis + Bottleneck Drop Curve
+  const gx = cx + 70, gy = cy + 370, gw = cw - 140, gh = 200;
+  ctx.strokeStyle = '#999180';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(gx, gy - gh);
+  ctx.lineTo(gx, gy);
+  ctx.lineTo(gx + gw, gy);
+  ctx.stroke();
+
+  // Curve drawing left->right
+  const drawProg = eo(seg(t, 66.2, 74.5));
+  ctx.strokeStyle = '#D91E2A';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  const pts = [
+    [0.00, 0.72], [0.28, 0.75], [0.46, 0.72],
+    [0.52, 0.14], // Dramatic crash at 74k Toba Winter!
+    [0.64, 0.18], [0.85, 0.34], [1.00, 0.42]
+  ];
+  for (let i = 0; i < pts.length; i++) {
+    const px = gx + pts[i][0] * gw * drawProg;
+    const py = gy - pts[i][1] * gh;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  // Eruption vertical dashed line at x = 0.50
+  ctx.setLineDash([8, 8]);
+  ctx.strokeStyle = '#4B5563';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(gx + gw * 0.5, gy - gh);
+  ctx.lineTo(gx + gw * 0.5, gy);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = '#1E2B3E';
+  ctx.font = `800 24px ${FONT_TE}`;
+  ctx.fillText('పాత నమ్మకం: మనుషులు అంతరించిపోయారా?', cx + cw * 0.5, gy + 58);
+  ctx.fillStyle = '#D91E2A';
+  ctx.font = `800 22px ${FONT_LAT}`;
+  ctx.fillText('HOLD ON — LOOK AT JWALAPURAM EXCAVATION!', cx + cw * 0.5, gy + 96);
+
+  ctx.restore();
+}
+
+/** Draws Reels 1–3 style Connected Heritage Trilogy Strip (111.5..126.9s) */
+function drawTrilogyStrip(ctx, t, alpha) {
+  if (alpha <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const items = [
+    { ep: 'EP 1', yr: '1908 CE', te: 'అరుంధతి కోట & మామిడి', en: 'NAWAB SUMMER PALACE', col: '#D1492F', tIn: 112.0 },
+    { ep: 'EP 2', yr: '1.4B YRS', te: 'బనగానపల్లె వజ్రాలు · యురేనియం', en: 'CONGLOMERATE + AMD 92U', col: '#1D7491', tIn: 116.7 },
+    { ep: 'EP 3', yr: '74K YRS', te: 'జ్వాలాపురం బూడిద సాక్ష్యం', en: 'HUMANS SURVIVED TOBA', col: '#1F5C48', tIn: 121.5 },
+  ];
+
+  const cardW = W - 136;
+  const cardH = 158;
+  const startX = 68;
+  const startY = 420;
+  const gap = 36;
+
+  // Vertical dashed spine connecting the 3 Banaganapalle episodes
+  ctx.strokeStyle = '#1E2B3E';
+  ctx.lineWidth = 4;
+  ctx.setLineDash([8, 8]);
+  ctx.beginPath();
+  ctx.moveTo(startX + 46, startY + 60);
+  ctx.lineTo(startX + 46, startY + (cardH + gap) * 2 + 80);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const pop = eo(seg(t, it.tIn, it.tIn + 1.1));
+    if (pop <= 0.02) continue;
+    const cy = startY + i * (cardH + gap);
+    const ox = lerp(45, 0, pop);
+
+    ctx.save();
+    ctx.globalAlpha = alpha * pop;
+    drawShadowCard(ctx, startX + ox, cy, cardW, cardH, 20, '#FAF8F4', 'rgba(20, 28, 36, 0.22)');
+
+    // Accent strip
+    ctx.fillStyle = it.col;
+    drawRoundRect(ctx, startX + ox, cy, 16, cardH, 8);
+    ctx.fill();
+
+    // Ep pill badge (auto-sized width)
+    const pillTxt = `${it.ep} · ${it.yr}`;
+    ctx.font = `800 20px ${FONT_LAT}`;
+    const pillW = Math.max(150, ctx.measureText(pillTxt).width + 32);
+    drawRoundRect(ctx, startX + ox + 36, cy + 26, pillW, 42, 10);
+    ctx.fillStyle = it.col;
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.fillText(pillTxt, startX + ox + 36 + pillW * 0.5, cy + 54);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#1E2B3E';
+    ctx.font = `800 34px ${FONT_TE}`;
+    ctx.fillText(it.te, startX + ox + 36, cy + 112);
+
+    ctx.fillStyle = '#5A554C';
+    ctx.font = `700 18px ${FONT_LAT}`;
+    ctx.fillText(it.en, startX + ox + 36, cy + 142);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function getAtlasBlend(t) {
+  // Smooth transitions between Lemo-Opuscar 3D World and Reels 1-3 2D Atlas!
+  const b1 = ss(seg(t, 12.2, 13.4)) * (1 - ss(seg(t, 33.0, 34.0))); // 12.6..33.4s: 2D Atlas (Nandyal -> Bay of Bengal -> Lake Toba)
+  const b2 = ss(seg(t, 40.2, 41.3)) * (1 - ss(seg(t, 51.8, 52.8))); // 40.6..52.2s: 2D Monsoon Ash Cloud Sweep
+  const b3 = ss(seg(t, 65.1, 66.1)) * (1 - ss(seg(t, 78.8, 79.8))); // 65.5..79.2s: 2D Extinction Hypothesis Curve
+  const b4 = ss(seg(t, 111.1, 112.1)) * (1 - ss(seg(t, 126.4, 127.4))); // 111.5..126.9s: 2D Trilogy Card Strip
+  return clamp(Math.max(b1, b2, b3, b4), 0, 1);
+}
+
+function render(t) {
+  const atlasBlend = getAtlasBlend(t);
+
+  // ------------------------------------------------------------------
+  // RENDER A: LEMO-OPUSCAR 3D WEBGL WORLD (whenever atlasBlend < 0.99)
+  // ------------------------------------------------------------------
+  const isToba3D = t >= 32.5 && t <= 41.8;
+  const isBelum3D = t >= 126.0;
+  trenchBuilt.group.visible = !isToba3D && !isBelum3D;
+  volcanoBuilt.group.visible = isToba3D;
+  belumBuilt.group.visible = isBelum3D;
+
+  if (atlasBlend < 0.99) {
+    if (volcanoBuilt.group.visible) {
+      mats.lavaMat.emissiveIntensity = 1.45 + 0.45 * Math.sin(t * 7.5);
+      for (const p of volcanoBuilt.plumePuffs) {
+        const idx = p.userData.idx;
+        const bob = Math.sin(t * 2.2 - idx * 0.45) * 0.25;
+        p.position.y = p.userData.baseY + bob;
+        p.rotation.y = t * 0.35 + idx;
+        p.scale.setScalar(1.0 + 0.08 * Math.sin(t * 3.0 + idx));
+      }
+    }
+
+    if (trenchBuilt.group.visible) {
+      // Falling ash snow during accumulation chapter (52..66s)
+      const snowShow = ss(seg(t, 52.0, 54.0)) * (1 - ss(seg(t, 64.5, 66.0)));
+      for (const fl of trenchBuilt.ashSnow) {
+        fl.visible = snowShow > 0.05;
+        if (fl.visible) {
+          const p = (fl.userData.phase + t * fl.userData.speed) % 1.0;
+          fl.position.set(fl.userData.x + Math.sin(t * 1.5 + fl.userData.phase * 10) * 0.6, lerp(13.0, 2.0, p), fl.userData.z);
+          fl.rotation.x = t * 2.0;
+        }
+      }
+
+      // Spotlight Stone Tools glow intensity when Petraglia/Korisettar discovery plays!
+      const preHighlight = ss(seg(t, 84.0, 86.5)) * (1 - ss(seg(t, 92.0, 95.0)));
+      const postHighlight = ss(seg(t, 90.0, 93.0)) * (1 - ss(seg(t, 110.5, 112.0)));
+      mats.toolChertMat.emissiveIntensity = lerp(0.18, 0.85, Math.max(preHighlight, postHighlight));
+      for (const tl of trenchBuilt.preTools) {
+        tl.scale.setScalar(1.0 + 0.22 * preHighlight * (0.5 + 0.5 * Math.sin(t * 4.5)));
+      }
+      for (const tl of trenchBuilt.postTools) {
+        tl.scale.setScalar(1.0 + 0.22 * postHighlight * (0.5 + 0.5 * Math.sin(t * 4.5)));
+      }
+    }
+
+    // Dynamic lighting warm atmosphere for volcano vs cavern vs daylight dig
+    scene.background = new THREE.Color(isBelum3D ? '#1A2B36' : isToba3D ? '#4B4440' : '#DDE6EC');
+    scene.fog.color.copy(scene.background);
+
+    const [cx, cy, cz, lx, ly, lz, fov] = cam3DSpline(t);
+    camera.fov = fov;
+    camera.position.set(cx, cy, cz);
+    camera.lookAt(lx, ly, lz);
+    camera.updateProjectionMatrix();
+    renderer.render(scene, camera);
+  }
+
+  // ------------------------------------------------------------------
+  // RENDER B: 2D CURIOUI OVERLAY & REELS 1–3 2D ATLAS ENGINE
+  // ------------------------------------------------------------------
+  hud.clearRect(0, 0, W, H);
+
+  if (atlasBlend > 0.01) {
+    hud.save();
+    hud.globalAlpha = atlasBlend;
+
+    // Reels 1-3 Parchment Ocean Background & Official Survey-of-India Mercator Map
+    const cam2D = evalCam(ATLAS_KEYS, t);
+    const proj = makeProjector(cam2D);
+    drawMap(hud, proj, {
+      highlightIds: ['IND', 'IDN'],
+      showStates: true,
+      highlightState: 'Andhra Pradesh',
+    });
+
+    const pJwala = proj(PT_JWALAPURAM[0], PT_JWALAPURAM[1]);
+    const pToba  = proj(PT_TOBA[0], PT_TOBA[1]);
+
+    // Dashed Great-Circle Wind / Trajectory Arc (22.8..52.2s)
+    if (t >= 22.8 && t <= 52.5) {
+      const arcProg = t < 34.0
+        ? eo(seg(t, 23.4, 30.5))
+        : 1.0;
+      if (t < 40.5) {
+        drawFlightArc(hud, pJwala, pToba, arcProg, '2,672 KM ACROSS OCEAN', PAL.crimson);
+      } else {
+        // Northwest ash cloud sweep (40.5..52.2s)
+        const sweepP = eo(seg(t, 41.2, 50.0));
+        drawFlightArc(hud, pToba, pJwala, sweepP, 'TOBA ASH PLUME →', '#374151');
+
+        // Animated billowing grey ash clouds drifting over Bay of Bengal
+        const cloudPt = [
+          lerp(pToba[0], pJwala[0], sweepP),
+          lerp(pToba[1], pJwala[1], sweepP),
+        ];
+        hud.fillStyle = 'rgba(75, 85, 99, 0.34)';
+        for (let c = 0; c < 4; c++) {
+          hud.beginPath();
+          hud.ellipse(cloudPt[0] + (c - 1.5) * 35, cloudPt[1] - 40 + (c % 2) * 24, 95, 52, -0.35, 0, Math.PI * 2);
+          hud.fill();
+        }
+      }
+    }
+
+    // Active Pulsing City / Caldera Dots on 2D Atlas (hidden under full-width infographic cards)
+    const hideMapPins = (t >= 65.0 && t <= 79.5) || (t >= 111.0 && t <= 127.2);
+    if (!hideMapPins && pJwala[0] > 40 && pJwala[0] < W - 40 && pJwala[1] > 280 && pJwala[1] < 1260) {
+      drawPinTag(hud, pJwala[0], pJwala[1], 'జ్వాలాపురం (జుర్రేరు లోయ)', 'NANDYAL · 15.32°N', PAL.crimson, 1);
+    }
+    if (!hideMapPins && pToba[0] > 40 && pToba[0] < W - 40 && pToba[1] > 280 && pToba[1] < 1260) {
+      drawPinTag(hud, pToba[0], pToba[1], 'లేక్ టోబా (ఇండోనేషియా)', 'SUPERVOLCANO · 74,000 YRS', '#B45309', 1);
+    }
+
+    // Analytical Diagrams from Reels 1–3
+    if (t >= 65.0 && t <= 79.5) {
+      const cardA = ss(seg(t, 65.5, 66.8)) * (1 - ss(seg(t, 78.2, 79.2)));
+      drawBottleneckGraphic(hud, t, cardA);
+    }
+    if (t >= 111.0 && t <= 127.2) {
+      const trA = ss(seg(t, 111.5, 112.8)) * (1 - ss(seg(t, 126.0, 127.0)));
+      drawTrilogyStrip(hud, t, trA);
+    }
+
+    hud.restore();
+  }
+
+  // Top gradient scrim for 3D legibility when atlasBlend < 0.8
+  if (atlasBlend < 0.8) {
+    const grad = hud.createLinearGradient(0, 0, 0, 260);
+    grad.addColorStop(0, 'rgba(18, 30, 44, 0.36)');
+    grad.addColorStop(1, 'rgba(18, 30, 44, 0.0)');
+    hud.fillStyle = grad;
+    hud.fillRect(0, 0, W, 260);
+  }
+
+  // Fixed Top Brand Badge (concise <= 15 chars!)
+  drawBrandBadge(hud, 'EP 3 · NANDYAL');
+
+  // Dynamic Split-Flap HUD synced across BOTH 2D & 3D timeline
+  if (t < 12.6) {
+    drawSplitFlapHUD(hud, 'జ్వాలాపురం రహస్యం', 'JURRERU VALLEY · AP', '74K', 'YRS', 'INDONESIA SUPERVOLCANO ASH IN NANDYAL', 1);
+  } else if (t < 33.4) {
+    drawSplitFlapHUD(hud, 'ఇండోనేషియా → నంద్యాల', 'TRANS-OCEANIC PATH', '2672', 'KM', 'LAKE TOBA ERUPTION REACHED BANAGANAPALLE', 1);
+  } else if (t < 40.6) {
+    drawSplitFlapHUD(hud, 'లేక్ టోబా విస్ఫోటనం', 'SUMATRA CALDERA', 'VEI8', '74K', 'LARGEST QUATERNARY SUPERVOLCANO ERUPTION', 1);
+  } else if (t < 52.2) {
+    drawSplitFlapHUD(hud, 'బూడిద తుఫాను ప్రయాణం', 'BAY OF BENGAL DRIFT', '74K', 'YRS', 'VOLCANIC ASH PLUME CARRIED BY WINDS', 1);
+  } else if (t < 65.5) {
+    drawSplitFlapHUD(hud, '2.5 మీటర్ల బూడిద పొర', 'YOUNGEST TOBA TUFF', '2.5', 'M', 'NEARLY 8 FEET DEEP VOLCANIC ASH DEPOSIT', 1);
+  } else if (t < 79.2) {
+    drawSplitFlapHUD(hud, 'మానవ విలయ సిద్ధాంతం?', 'TOBA WINTER THEORY', '??', 'EXT', 'DID HUMANITY NEARLY GO EXTINCT IN ASH WINTER?', 1);
+  } else if (t < 111.5) {
+    drawSplitFlapHUD(hud, 'కొరిశెట్టార్ · పెట్రాగ్లియా', 'SCIENCE PAPER DIG', '2007', 'DIG', 'STONE TOOLS FOUND BELOW & ABOVE TOBA ASH!', 1);
+  } else if (t < 126.9) {
+    drawSplitFlapHUD(hud, 'నంద్యాల హెరిటేజ్ సిరీస్', 'BANAGANAPALLE TRILOGY', 'EP', '1→3', '1908 FORT  ·  1.4B DIAMONDS  ·  74K ASH', 1);
+  } else {
+    drawSplitFlapHUD(hud, 'బెలూం గుహలు · Ep 4', 'NEXT: KARST CAVERNS', '3.2', 'KM', 'UNDERGROUND RIVER CAVES NEAR BANAGANAPALLE', 1);
+  }
+
+  // Projected 3D Pin Callouts during 3D Trench & Belum Scenes
+  if (atlasBlend < 0.25) {
+    if (t >= 3.0 && t <= 12.2) {
+      const p = projectPin(0, 2.8, 7.6);
+      if (p) drawPinTag(hud, p[0], p[1], '74,000 ఏళ్ల టోబా బూడిద పొర', 'INDONESIAN VOLCANIC TUFF', '#4B5563', ss(seg(t, 3.0, 4.5)));
+    }
+    if (t >= 54.0 && t <= 65.0) {
+      const p = projectPin(-7.6, 2.8, 7.9);
+      if (p) drawPinTag(hud, p[0], p[1], '2.5 మీటర్ల మందం (~8 అడుగులు)', 'JWP LOCALITY 3A TRENCH', PAL.crimson, ss(seg(t, 54.0, 56.0)));
+    }
+    if (t >= 83.0 && t <= 94.0) {
+      const pLow = projectPin(-1.5, -0.4, 7.8);
+      if (pLow) drawPinTag(hud, pLow[0], pLow[1], 'బూడిద కింద రాతి ఆయుధాలు', 'BEFORE ASH · >74,000 YRS', '#B45309', ss(seg(t, 84.0, 86.0)));
+    }
+    if (t >= 90.0 && t <= 111.0) {
+      const pHi = projectPin(1.1, 6.2, 7.8);
+      if (pHi) drawPinTag(hud, pHi[0], pHi[1], 'బూడిద పైనా రాతి ఆయుధాలు!', 'AFTER ASH · HUMANS SURVIVED!', '#16803C', ss(seg(t, 91.0, 93.0)));
+    }
+    if (t >= 129.0) {
+      const pCav = projectPin(0, 1.8, 2.2);
+      if (pCav) drawPinTag(hud, pCav[0], pCav[1], 'బెలూం గుహలు (3.2 కి.మీ)', 'EPISODE 4 · KARST CAVES', '#0EA5E9', ss(seg(t, 129.0, 131.5)));
+    }
+  }
+
+  // Bottom CurioUI Info Cards (below subtitle pill at y = H - 255)
+  const cardY = H - 255;
+  if (t < 12.6) {
+    drawInfoCard(hud, 54, cardY, W - 108, '74,000 ఏళ్ల ఇండోనేషియా బూడిద!', 'బనగానపల్లె దగ్గర జ్వాలాపురం నేల కింద వింతైన పొర', 'Youngest Toba Tuff Buried Beneath Jurreru Valley', PAL.crimson, 1);
+  } else if (t < 33.4) {
+    drawInfoCard(hud, 54, cardY, W - 108, '2,672 కి.మీ సముద్రం దాటి వచ్చింది!', 'ఇండోనేషియా లేక్ టోబా నుంచి మన నంద్యాల జిల్లా దాకా', 'Sumatra Caldera -> Bay of Bengal -> Banaganapalle', '#B45309', 1);
+  } else if (t < 40.6) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'భూమిపై అతిపెద్ద విస్ఫోటనాల్లో ఒకటి!', '74 వేల ఏళ్ల క్రితం పేలిన "లేక్ టోబా" సూపర్ అగ్నిపర్వతం', 'Mount Toba VEI-8 Supervolcano Eruption', PAL.crimson, 1);
+  } else if (t < 52.2) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'ఆకాశం చీకటి... జుర్రేరుపై బూడిద వర్షం!', 'బంగాళాఖాతం గాలులతో కొట్టుకొచ్చిన ఇండోనేషియా బూడిద', 'Monsoon & Upper Wind Volcanic Tephra Plume', '#374151', 1);
+  } else if (t < 65.5) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'ఏకంగా 8 అడుగుల (2.5m) బూడిద!', 'వాగులూ వర్షాలతో జ్వాలాపురంలో పేరుకుపోయిన తెల్ల పొర', '2.5m Preserved Ash Deposit at Jwalapuram 3A', PAL.crimson, 1);
+  } else if (t < 79.2) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'పాత సైన్స్ సిద్ధాంతం తలకిందులైంది!', 'టోబా చలికి మానవ జాతి అంతమైందన్న నమ్మకం తప్పని తేలింది', 'Testing the Toba Extinction Bottleneck Theory', '#1E2B3E', 1);
+  } else if (t < 111.5) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'బూడిద కింద & పైనా రాతి ఆయుధాలు!', '2007లో కొరిశెట్టార్ & పెట్రాగ్లియా ప్రపంచ చరిత్ర మార్చారు', 'Ravi Korisettar & Michael Petraglia · Science 2007', '#16803C', 1);
+  } else if (t < 126.9) {
+    drawInfoCard(hud, 54, cardY, W - 108, 'మన బనగానపల్లె నేలలో ఇంత చరిత్ర!', '1908 కోట  ·  140 Cr వజ్రాలు  ·  74,000 ఏళ్ల మానవ మనుగడ', 'Banaganapalle Hidden Heritage Trilogy (Ep 1–3)', '#1D7491', 1);
+  } else {
+    drawInfoCard(hud, 54, cardY, W - 108, 'నెక్స్ట్ ఎపిసోడ్: బెలూం గుహలు!', 'నెక్స్ట్ పార్ట్ కోసం "బెలూం" అని కామెంట్ కొట్టండి!', 'Comment BELUM · @dotwhyfolio', '#0284C7', 1);
+  }
+
+  // Remocn Stratigraphy Depth Telemetry Bar
+  drawStratigraphyHUD(hud, t);
+
+  // Time-synced Rayalaseema Telugu Subtitle Pill (y = 1365)
+  drawSubtitlePill(hud, t, window.CUES);
+}
+
+window.render = render;
+render(0);
+window.READY = true;
+</script>
+</body>
+</html>

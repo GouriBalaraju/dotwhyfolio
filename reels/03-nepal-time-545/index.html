@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="te">
+<head>
+<meta charset="utf-8" />
+<title>DotWhyFolio | Reel 3 — Why Nepal is UTC+5:45</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #B5D1E8;
+    font-family: "Kohinoor Telugu", "Telugu Sangam MN", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="./assets/map_data.js"></script>
+<script src="./assets/india_states.js"></script>
+<script src="./assets/curio_ui.js"></script>
+<script src="./assets/cues.js"></script>
+<script>
+(() => {
+  const UI = window.CurioUI;
+  const { W, H, PAL, FONT_TE, FONT_LAT, clamp, lerp, seg, ss, eo, eio, evalCam, makeProjector, drawRoundRect, drawShadowCard, drawMap, drawSplitFlapHUD, drawInfoCard, drawSubtitlePill } = UI;
+
+  const canvas = document.getElementById('c');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  // Duration matched to voiceover.wav (141.58s) + 0.82s clean fade-out tail
+  window.DUR = 142.4;
+
+  // Procedural foley cue events read by mix.py
+  window.EV = [
+    { t: 0.20, type: 'flip' },
+    { t: 2.90, type: 'flip' },
+    { t: 5.20, type: 'ding' },
+    { t: 10.65, type: 'whoosh' },
+    { t: 21.40, type: 'tick' },
+    { t: 25.45, type: 'flip' },
+    { t: 29.70, type: 'whoosh' },
+    { t: 35.60, type: 'whoosh' },
+    { t: 45.35, type: 'ding' },
+    { t: 50.90, type: 'whoosh' },
+    { t: 52.30, type: 'tick' },
+    { t: 57.45, type: 'tick' },
+    { t: 63.45, type: 'tick' },
+    { t: 70.70, type: 'ding' },
+    { t: 74.65, type: 'whoosh' },
+    { t: 85.85, type: 'ding' },
+    { t: 88.80, type: 'ding' },
+    { t: 93.75, type: 'ding' },
+    { t: 98.45, type: 'whoosh' },
+    { t: 105.10, type: 'flip' },
+    { t: 114.85, type: 'thump' },
+    { t: 119.70, type: 'whoosh' },
+    { t: 123.75, type: 'tick' },
+    { t: 126.75, type: 'ding' },
+    { t: 130.88, type: 'whoosh' },
+    { t: 138.70, type: 'ding' },
+  ];
+
+  // Camera keyframes across all 7 beats
+  const CAM_KEYS = [
+    { t: 0.0,   lon: 81.5,  lat: 23.0, spanLon: 32.0 },  // Hook start: India + Nepal
+    { t: 3.8,   lon: 84.3,  lat: 27.3, spanLon: 16.0 },  // Glide onto Nepal
+    { t: 10.6,  lon: 84.3,  lat: 27.5, spanLon: 14.5 },  // 1920-1986 History
+    { t: 25.0,  lon: 84.4,  lat: 27.7, spanLon: 13.0 },  // Jan 1 1986 flip
+    { t: 35.5,  lon: 84.3,  lat: 26.8, spanLon: 11.2 },  // 82.5 vs 86.25 meridians
+    { t: 50.8,  lon: 84.3,  lat: 26.8, spanLon: 11.2 },  // Hold meridians for math
+    { t: 74.6,  lon: 84.3,  lat: 26.8, spanLon: 11.2 },  // Begin zoom out
+    { t: 78.2,  lon: 114.0, lat: -6.5, spanLon: 106.0 }, // Asia-Australia :45 club view
+    { t: 98.2,  lon: 114.0, lat: -6.5, spanLon: 106.0 }, // Hold :45 club
+    { t: 101.2, lon: 86.0,  lat: 28.8, spanLon: 15.0 },  // Nepal-China border view
+    { t: 119.5, lon: 86.0,  lat: 28.8, spanLon: 15.0 },  // Hold border jump
+    { t: 121.6, lon: 86.5,  lat: 25.2, spanLon: 25.0 },  // Time Trilogy India + Assam + Nepal
+    { t: 130.6, lon: 86.5,  lat: 25.2, spanLon: 25.0 },  // Hold trilogy
+    { t: 133.5, lon: 71.0,  lat: 15.0, spanLon: 34.0 },  // Zoom SW to Arabian Sea / India
+    { t: 142.4, lon: 68.5,  lat: 13.5, spanLon: 36.0 },  // Gentle drift for Part 4 subsea tease
+  ];
+
+  // Key Geographic Points
+  const PT_PRAYAG = [82.50, 25.43];
+  const PT_GAURI  = [86.25, 27.95];
+  const PT_KTM    = [85.324, 27.717];
+  const PT_ASSAM  = [92.90, 26.20];
+  const PT_EUCLA  = [128.88, -31.68];
+  const PT_BORDER = [85.95, 28.05];
+  const PT_MUMBAI = [72.88, 19.08];
+  const PT_CHENNAI= [80.27, 13.08];
+
+  function drawTopSeriesPill(t) {
+    UI.drawBrandBadge(ctx, 'PART 3');
+  }
+
+  function drawGridLines(proj, t) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(28, 27, 25, 0.08)';
+    ctx.lineWidth = 1.2;
+    for (let lon = 40; lon <= 140; lon += 10) {
+      const [px] = proj(lon, 0);
+      if (px >= -20 && px <= W + 20) {
+        ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, H); ctx.stroke();
+      }
+    }
+    for (let lat = -40; lat <= 60; lat += 10) {
+      const [, py] = proj(80, lat);
+      if (py >= -20 && py <= H + 20) {
+        ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(W, py); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawMeridianLine(proj, lon, label, color, alpha, dashed = true) {
+    if (alpha <= 0.01) return;
+    const [x] = proj(lon, 27);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4;
+    if (dashed) ctx.setLineDash([14, 10]);
+    ctx.beginPath(); ctx.moveTo(x, 340); ctx.lineTo(x, 1280); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Top meridian tag around y=592 (clears InfoCards/Math cards at y=348..572)
+    const bw = 136, bh = 42, bx = x - bw / 2, by = 592;
+    drawShadowCard(ctx, bx, by, bw, bh, 10, color, alpha);
+    ctx.fillStyle = PAL.white;
+    ctx.font = `800 22px ${FONT_LAT}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, x, by + 22);
+    ctx.restore();
+  }
+
+  function drawPin(proj, lonlat, labelTe, labelSub, color, alpha, pulseT = 0, placeBelow = false) {
+    if (alpha <= 0.01) return;
+    const [px, py] = proj(lonlat[0], lonlat[1]);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (pulseT > 0) {
+      const r = 14 + 28 * ((pulseT * 1.1) % 1);
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = alpha * (1 - ((pulseT * 1.1) % 1)) * 0.65;
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.globalAlpha = alpha;
+    }
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(px, py, 10, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = PAL.white;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Label pill above or below pin
+    ctx.font = `700 22px ${FONT_TE}`;
+    const wTe = ctx.measureText(labelTe).width;
+    ctx.font = `600 18px ${FONT_LAT}`;
+    const wSub = labelSub ? ctx.measureText(labelSub).width : 0;
+    const bw = Math.max(wTe, wSub) + 34;
+    const bh = labelSub ? 64 : 40;
+    const bx = clamp(px - bw / 2, 48, W - bw - 120);
+    const by = placeBelow ? (py + 18) : (py - bh - 18);
+    drawShadowCard(ctx, bx, by, bw, bh, 12, PAL.cardBg, alpha);
+    ctx.fillStyle = color;
+    drawRoundRect(ctx, bx, by, 7, bh, [12, 0, 0, 12]); ctx.fill();
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `700 22px ${FONT_TE}`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(labelTe, bx + 18, by + 10);
+    if (labelSub) {
+      ctx.fillStyle = color;
+      ctx.font = `700 18px ${FONT_LAT}`;
+      ctx.fillText(labelSub, bx + 18, by + 37);
+    }
+    ctx.restore();
+  }
+
+  function drawMountainIcon(proj, lonlat, alpha) {
+    if (alpha <= 0.01) return;
+    const [px, py] = proj(lonlat[0], lonlat[1]);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = PAL.crimson;
+    ctx.beginPath();
+    ctx.moveTo(px, py - 24);
+    ctx.lineTo(px + 22, py + 12);
+    ctx.lineTo(px - 22, py + 12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = PAL.white;
+    ctx.beginPath();
+    ctx.moveTo(px, py - 24);
+    ctx.lineTo(px + 8, py - 10);
+    ctx.lineTo(px + 2, py - 13);
+    ctx.lineTo(px - 4, py - 9);
+    ctx.lineTo(px - 8, py - 12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawAnalogClock(cx, cy, r, hour24, minute, accent, labelTe, digitalStr, alpha) {
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    // Outer shadow card
+    const cw = r * 2 + 56, ch = r * 2 + 126;
+    drawShadowCard(ctx, cx - cw / 2, cy - r - 28, cw, ch, 22, PAL.cardBg, alpha);
+
+    // Dial
+    ctx.fillStyle = PAL.white;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    // Hour ticks
+    for (let i = 0; i < 12; i++) {
+      const ang = (i * Math.PI) / 6 - Math.PI / 2;
+      const r1 = i % 3 === 0 ? r - 18 : r - 12;
+      ctx.strokeStyle = i % 3 === 0 ? PAL.ink : '#B8B0A0';
+      ctx.lineWidth = i % 3 === 0 ? 3.5 : 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+      ctx.lineTo(cx + Math.cos(ang) * (r - 5), cy + Math.sin(ang) * (r - 5));
+      ctx.stroke();
+    }
+
+    // Hour hand
+    const hVal = ((hour24 % 12) + minute / 60);
+    const hAng = (hVal * Math.PI) / 6 - Math.PI / 2;
+    ctx.strokeStyle = PAL.ink;
+    ctx.lineWidth = 6.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(hAng) * (r * 0.52), cy + Math.sin(hAng) * (r * 0.52));
+    ctx.stroke();
+
+    // Minute hand
+    const mAng = (minute * Math.PI) / 30 - Math.PI / 2;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(mAng) * (r * 0.76), cy + Math.sin(mAng) * (r * 0.76));
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
+
+    // Digital + Label underneath dial
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `700 24px ${FONT_TE}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText(labelTe, cx, cy + r + 14);
+
+    ctx.fillStyle = accent;
+    ctx.font = `800 30px ${FONT_LAT}`;
+    ctx.fillText(digitalStr, cx, cy + r + 48);
+    ctx.restore();
+  }
+
+  function drawSubseaCables(proj, t, alpha) {
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const routes = [
+      // Arabian Sea -> Europe / Middle East cables into Mumbai
+      [[54.0, 24.8], [61.5, 22.8], [67.5, 20.5], PT_MUMBAI],
+      [[43.5, 12.6], [53.0, 14.2], [63.5, 17.5], PT_MUMBAI],
+      // Indian Ocean -> Singapore cables into Chennai & Mumbai
+      [PT_MUMBAI, [74.5, 11.5], [78.8, 7.8], [84.0, 8.2], [93.0, 6.2], [100.5, 3.0]],
+      [PT_CHENNAI, [84.5, 10.5], [91.5, 7.5], [97.5, 5.2], [103.8, 1.3]],
+    ];
+
+    for (let rIdx = 0; rIdx < routes.length; rIdx++) {
+      const pts = routes[rIdx].map(([lo, la]) => proj(lo, la));
+      // Outer ocean cable glow
+      ctx.strokeStyle = 'rgba(15, 118, 110, 0.32)';
+      ctx.lineWidth = 11;
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y));
+      ctx.stroke();
+
+      // Core optical line
+      ctx.strokeStyle = rIdx < 2 ? '#0284C7' : PAL.teal;
+      ctx.lineWidth = 4.2;
+      ctx.stroke();
+
+      // Animated data light pulses travelling along cable segments
+      for (let p = 0; p < 3; p++) {
+        const u = ((t * 0.45 + rIdx * 0.23 + p * 0.33) % 1);
+        const totalSegs = pts.length - 1;
+        const pos = u * totalSegs;
+        const si = Math.min(totalSegs - 1, Math.floor(pos));
+        const su = pos - si;
+        const px = lerp(pts[si][0], pts[si + 1][0], su);
+        const py = lerp(pts[si][1], pts[si + 1][1], su);
+        ctx.fillStyle = '#FBBF24';
+        ctx.beginPath(); ctx.arc(px, py, 6.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath(); ctx.arc(px, py, 3.0, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Main deterministic frame renderer
+  window.render = function(t) {
+    const cam = evalCam(CAM_KEYS, t);
+    const proj = makeProjector(cam, 0.49);
+
+    // Highlight logic per beat
+    let highlightIds = ['IND', 'NPL'];
+    let showStates = false;
+    let highlightState = null;
+    if (t >= 75 && t < 99) highlightIds = ['IND', 'NPL', 'AUS'];
+    else if (t >= 99 && t < 119.7) highlightIds = ['NPL'];
+    else if (t >= 119.7 && t < 131.0) { highlightIds = ['IND', 'NPL']; showStates = true; highlightState = 'Assam'; }
+    else if (t >= 131.0) { highlightIds = ['IND']; showStates = true; }
+
+    drawMap(ctx, proj, { highlightIds, showStates, highlightState });
+    drawGridLines(proj, t);
+    drawTopSeriesPill(t);
+
+    // Subtle crimson tint over Nepal polygon when active
+    const nepalFeature = (window.WORLD_MAP || []).find(c => c.id === 'NPL');
+    if (nepalFeature && t < 132) {
+      const pulse = 0.22 + 0.10 * Math.sin(t * 4.2);
+      const nAlpha = t < 2.8 ? 0.12 : (t > 130 ? 1 - seg(t, 130, 132) : 1);
+      ctx.save();
+      ctx.globalAlpha = nAlpha * pulse;
+      ctx.fillStyle = PAL.crimson;
+      ctx.beginPath();
+      for (const ring of nepalFeature.polys) {
+        for (let i = 0; i < ring.length; i++) {
+          const [px, py] = proj(ring[i][0], ring[i][1]);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      }
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.globalAlpha = nAlpha * 0.9;
+      ctx.strokeStyle = PAL.crimson;
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // --- BEAT 1: HOOK (0.00 - 10.64) ---
+    if (t < 10.64) {
+      const a = 1 - ss(seg(t, 10.1, 10.64));
+      const isNepal = t >= 2.85;
+      const chars = isNepal ? ['+', '0', '5', ':', '4', '5'] : ['+', '0', '5', ':', '3', '0'];
+      const hudLabelTe = isNepal ? 'నేపాల్ · NEPAL' : 'భారతదేశం · INDIA';
+      const hudLabelEn = isNepal ? 'NEPAL STANDARD TIME' : 'INDIAN STANDARD TIME';
+      const hudSub = isNepal ? '+15 నిమిషాలు ఎందుకు ఎక్కువ?' : 'Part 2 నుండి కొనసాగింపు · +5:30';
+      drawSplitFlapHUD(ctx, hudLabelTe, hudLabelEn, chars, 'UTC', hudSub, a);
+
+      drawMeridianLine(proj, 82.5, '82.5°E', PAL.teal, a * ss(seg(t, 0.3, 1.0)));
+      drawMeridianLine(proj, 86.25, '86.25°E', PAL.crimson, a * ss(seg(t, 4.8, 5.6)));
+      drawPin(proj, PT_PRAYAG, 'ఇండియా', '+5:30 UTC', PAL.teal, a * ss(seg(t, 0.5, 1.2)));
+      drawPin(proj, PT_KTM, 'నేపాల్', '+5:45 UTC', PAL.crimson, a * ss(seg(t, 3.2, 4.2)), t);
+
+      if (t >= 5.2) {
+        const ca = a * eo(seg(t, 5.2, 5.7));
+        drawInfoCard(ctx, 44, 348, 680, 'UTC +5:45?', '15 నిమిషాలు ఎందుకు ఎక్కువ?', 'Part 3 · Nepal Time Cliffhanger', PAL.crimson, ca);
+      }
+    }
+
+    // --- BEAT 2: HISTORY 1920 -> 1986 (10.64 - 29.67) ---
+    else if (t < 29.67) {
+      const ain = eo(seg(t, 10.64, 11.2));
+      const aout = 1 - ss(seg(t, 29.1, 29.67));
+      const a = ain * aout;
+      const flipped = t >= 25.44;
+      const chars = flipped ? ['+', '0', '5', ':', '4', '5'] : ['+', '0', '5', ':', '3', '0'];
+      const labelTe = flipped ? 'నేపాల్ (1986 నుండి)' : 'నేపాల్ (1920–1986)';
+      const labelEn = flipped ? 'JAN 1, 1986 · +15 MIN FORWARD' : 'HISTORICAL TIME IN NEPAL';
+      const sub = flipped ? '15 నిమిషాలు ముందుకు జరిపింది!' : 'ఇండియా లాగే సేమ్ +5:30 వాడేది';
+      drawSplitFlapHUD(ctx, labelTe, labelEn, chars, 'UTC', sub, a);
+
+      drawPin(proj, PT_KTM, flipped ? 'ఖాట్మండు (+5:45)' : 'ఖాట్మండు (+5:30)', flipped ? 'Jan 1, 1986!' : '1920–1986', flipped ? PAL.crimson : PAL.teal, a, flipped ? t : 0);
+      drawPin(proj, PT_PRAYAG, 'ఇండియా IST', '+5:30 UTC', PAL.muted, a * 0.85);
+
+      if (!flipped) {
+        drawInfoCard(ctx, 44, 348, 680, '1920 → 1986', 'నేపాల్ కూడా +5:30 వాడేది', 'Shared Indian Standard Time (+05:30)', PAL.teal, a);
+      } else {
+        drawInfoCard(ctx, 44, 348, 680, '1986 జనవరి 1', 'గడియారం +15 నిమిషాలు ముందుకు!', 'Switched from +5:30 to +5:45', PAL.crimson, a);
+      }
+    }
+
+    // --- BEAT 3: MERIDIANS & GAURISHANKAR (29.67 - 50.88) ---
+    else if (t < 50.88) {
+      const a = eo(seg(t, 29.67, 30.2)) * (1 - ss(seg(t, 50.3, 50.88)));
+      drawSplitFlapHUD(ctx, 'గౌరీశంకర్ రేఖాంశం', '82.5°E vs 86.25°E MERIDIAN', ['8', '6', '.', '2', '5'], '°E', '1° భూమి భ్రమణం = 4 నిమిషాలు', a);
+
+      drawMeridianLine(proj, 82.5, '82.5°E', PAL.teal, a);
+      const mGauri = a * eo(seg(t, 40.5, 42.0));
+      drawMeridianLine(proj, 86.25, '86.25°E', PAL.crimson, mGauri);
+      drawPin(proj, PT_PRAYAG, 'ప్రయాగ్‌రాజ్', '82.5°E (ఇండియా)', PAL.teal, a * ss(seg(t, 35.5, 36.6)));
+      drawMountainIcon(proj, PT_GAURI, mGauri);
+      drawPin(proj, PT_GAURI, 'గౌరీశంకర్ పర్వతం', '86.25°E (నేపాల్)', PAL.crimson, a * ss(seg(t, 44.0, 45.2)), t);
+
+      if (t < 35.6) {
+        drawInfoCard(ctx, 44, 348, 680, '1° = 4 నిమిషాలు', 'భూమి భ్రమణ వేగం (15° / గంట)', '360° ÷ 24 hours = 15° per hour', PAL.navy, a);
+      } else {
+        drawInfoCard(ctx, 44, 348, 680, '86.25°E శిఖరం', 'హిమాలయాల్లోని గౌరీశంకర్ పర్వతం', 'Mount Gaurishankar Standard Meridian', PAL.crimson, a * eo(seg(t, 40.8, 41.6)));
+      }
+    }
+
+    // --- BEAT 4: THE MATH (50.88 - 74.64) ---
+    else if (t < 74.64) {
+      const a = eo(seg(t, 50.88, 51.4)) * (1 - ss(seg(t, 74.1, 74.64)));
+      const showFinal = t >= 70.69;
+      drawSplitFlapHUD(
+        ctx,
+        'సమయ గణితం · MATH',
+        'LONGITUDE FORMULA',
+        showFinal ? ['+', '5', ':', '4', '5'] : ['3', '.', '7', '5'],
+        showFinal ? 'UTC' : 'DEG',
+        showFinal ? '86.25 ÷ 15 = 5.75 గంటలు (+5:45)' : '86.25° − 82.50° = 3.75° తూర్పు',
+        a
+      );
+
+      drawMeridianLine(proj, 82.5, '82.5°E', PAL.teal, a);
+      drawMeridianLine(proj, 86.25, '86.25°E', PAL.crimson, a);
+      drawMountainIcon(proj, PT_GAURI, a);
+
+      // Horizontal glowing bracket between 82.5E and 86.25E at lat 26.7
+      const brA = a * eo(seg(t, 52.2, 53.2));
+      if (brA > 0.02) {
+        const [x1, by] = proj(82.5, 26.6);
+        const [x2] = proj(86.25, 26.6);
+        const curX2 = lerp(x1, x2, eo(seg(t, 52.2, 54.0)));
+        ctx.save();
+        ctx.globalAlpha = brA;
+        ctx.strokeStyle = PAL.amber;
+        ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(x1, by); ctx.lineTo(curX2, by); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x1, by - 16); ctx.lineTo(x1, by + 16); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(curX2, by - 16); ctx.lineTo(curX2, by + 16); ctx.stroke();
+
+        const mx = (x1 + x2) / 2;
+        drawShadowCard(ctx, mx - 96, by - 64, 192, 46, 12, PAL.amber, brA);
+        ctx.fillStyle = PAL.white;
+        ctx.font = `800 24px ${FONT_LAT}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('3.75° తూర్పు', mx, by - 40);
+        ctx.restore();
+      }
+
+      // Clean Step-by-Step Math Card at top info slot (y=348..540)
+      const cw = 760, ch = 224, cx = 44, cy = 348;
+      drawShadowCard(ctx, cx, cy, cw, ch, 16, PAL.cardBg, a);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = PAL.crimson;
+      drawRoundRect(ctx, cx, cy, 11, ch, [16, 0, 0, 16]); ctx.fill();
+
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      // Step 1
+      ctx.fillStyle = PAL.muted; ctx.font = `700 24px ${FONT_LAT}`;
+      ctx.fillText('1)  86.25°  −  82.50°  =  3.75° East', cx + 32, cy + 22);
+      // Step 2
+      const s2A = a * eo(seg(t, 57.3, 58.2));
+      ctx.globalAlpha = s2A;
+      ctx.fillStyle = PAL.ink; ctx.font = `700 28px ${FONT_TE}`;
+      ctx.fillText('2)  3.75°  ×  4 నిమిషాలు  =  +15 నిమిషాలు', cx + 32, cy + 66);
+      // Step 3
+      const s3A = a * eo(seg(t, 63.4, 64.5));
+      ctx.globalAlpha = s3A;
+      ctx.fillStyle = PAL.crimson; ctx.font = `800 34px ${FONT_LAT}`;
+      ctx.fillText('3)  86.25° ÷ 15  =  5.75 hrs  →  UTC +5:45!', cx + 32, cy + 122);
+      ctx.fillStyle = PAL.muted; ctx.font = `600 22px ${FONT_TE}`;
+      ctx.fillText('అందుకే 5 గంటల 45 నిమిషాలు (సరిగ్గా +15m తేడా)', cx + 32, cy + 174);
+      ctx.restore();
+    }
+
+    // --- BEAT 5: RARE 45-MIN CLUB (74.64 - 98.46) ---
+    else if (t < 98.46) {
+      const a = eo(seg(t, 74.64, 75.4)) * (1 - ss(seg(t, 97.9, 98.46)));
+      drawSplitFlapHUD(ctx, 'ప్రపంచంలో :45 క్లబ్', 'ONLY 3 PLACES GLOBALLY', ['0', '3', ':', '4', '5'], 'CLUB', 'Nepal +5:45 · Chatham +12:45 · Eucla +8:45', a);
+
+      drawInfoCard(ctx, 44, 344, 680, 'కేవలం 3 ప్రాంతాలే!', '45 నిమిషాల ఆఫ్‌సెట్ ఉన్న టైమ్ జోన్లు', '1. Nepal (+5:45)   2. Chatham (+12:45)   3. Eucla (+8:45)', PAL.amber, a);
+
+      // 1. Nepal pin (label below dot to stay clear of InfoCard bottom edge)
+      const p1 = a * eo(seg(t, 85.4, 86.2));
+      drawPin(proj, PT_KTM, '1. నేపాల్', 'UTC +5:45', PAL.crimson, p1, t >= 85.8 && t < 88.8 ? t : 0, true);
+
+      // 2. Chatham Islands (East inset badge pointing East off Pacific)
+      const p2 = a * eo(seg(t, 88.5, 89.4));
+      if (p2 > 0.02) {
+        const bx = 520, by = 780, bw = 440, bh = 112;
+        drawShadowCard(ctx, bx, by, bw, bh, 16, PAL.cardBg, p2);
+        ctx.save();
+        ctx.globalAlpha = p2;
+        ctx.fillStyle = PAL.teal;
+        drawRoundRect(ctx, bx, by, 10, bh, [16, 0, 0, 16]); ctx.fill();
+        ctx.fillStyle = PAL.ink; ctx.font = `700 25px ${FONT_TE}`;
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillText('2. చాతం ఐలాండ్స్ (NZ)  →', bx + 26, by + 18);
+        ctx.fillStyle = PAL.teal; ctx.font = `800 28px ${FONT_LAT}`;
+        ctx.fillText('UTC +12:45   (176.5°W Pacific)', bx + 26, by + 56);
+        ctx.restore();
+      }
+
+      // 3. Eucla, Australia pin on live map
+      const p3 = a * eo(seg(t, 93.4, 94.2));
+      drawPin(proj, PT_EUCLA, '3. యూక్లా (ఆస్ట్రేలియా)', 'UTC +8:45', PAL.amber, p3, t >= 93.7 ? t : 0);
+    }
+
+    // --- BEAT 6: NEPAL -> CHINA BORDER +2:15 JUMP (98.46 - 119.68) ---
+    else if (t < 119.68) {
+      const a = eo(seg(t, 98.46, 99.2)) * (1 - ss(seg(t, 119.1, 119.68)));
+      const showJump = t >= 114.5;
+      drawSplitFlapHUD(
+        ctx,
+        'బోర్డర్ దాటితే +2:15 జంప్!',
+        'NEPAL (+5:45) → CHINA (+8:00)',
+        showJump ? ['+', '2', ':', '1', '5'] : ['+', '8', ':', '0', '0'],
+        showJump ? 'JUMP' : 'UTC',
+        'చైనా 5 టైమ్ జోన్లంత పెద్దదైనా ఒకే బీజింగ్ టైమ్!',
+        a
+      );
+
+      // Border crossing glowing step marker across Nepal northern border
+      const [bx, by] = proj(PT_BORDER[0], PT_BORDER[1]);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = PAL.crimson;
+      ctx.beginPath(); ctx.arc(bx, by, 12, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = PAL.white; ctx.lineWidth = 3.5; ctx.stroke();
+      ctx.restore();
+
+      // Side-by-side Analog Clocks (upper-mid band y=370..640 so Nepal map & border line remain clearly visible below!)
+      const cA = a * eo(seg(t, 102.0, 103.5));
+      drawAnalogClock(270, 480, 96, 5, 45, PAL.crimson, 'నేపాల్ · Nepal', '05:45 UTC', cA);
+      drawAnalogClock(750, 480, 96, 8, 0, PAL.navy, 'చైనా · Beijing', '08:00 UTC', cA * eo(seg(t, 105.0, 106.5)));
+
+      // Arrow + +2:15 JUMP badge between clocks
+      if (showJump) {
+        const ja = a * eo(seg(t, 114.5, 115.2));
+        const bw = 200, bh = 86;
+        drawShadowCard(ctx, 510 - bw / 2, 437, bw, bh, 16, PAL.crimson, ja);
+        ctx.save();
+        ctx.globalAlpha = ja;
+        ctx.fillStyle = PAL.white;
+        ctx.font = `800 34px ${FONT_LAT}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('+2:15 →', 510, 466);
+        ctx.font = `700 20px ${FONT_TE}`;
+        ctx.fillText('ఒక్క అడుగులో!', 510, 502);
+        ctx.restore();
+      }
+    }
+
+    // --- BEAT 7: TIME TRILOGY WRAP + PART 4 SUBSEA TEASE (119.68 - 142.40) ---
+    else {
+      const a = eo(seg(t, 119.68, 120.4));
+      const isPart4 = t >= 130.87;
+
+      if (!isPart4) {
+        drawSplitFlapHUD(ctx, 'టైమ్ ట్రయాలజీ · RECAP', 'PARTS 1 · 2 · 3 SUMMARY', ['+', '0', '5', ':', '4', '5'], 'UTC', 'Assam (+6:30) → India (+5:30) → Nepal (+5:45)', a);
+        drawPin(proj, PT_ASSAM,  '1. అస్సాం (Part 1)', '+6:30 Tea Time', PAL.green, a * eo(seg(t, 119.8, 120.5)));
+        drawPin(proj, PT_PRAYAG, '2. ఇండియా (Part 2)', '+5:30 IST', PAL.teal, a * eo(seg(t, 123.7, 124.4)), 0, true);
+        drawPin(proj, PT_KTM,    '3. నేపాల్ (Part 3)', '+5:45 Gaurishankar', PAL.crimson, a * eo(seg(t, 126.7, 127.4)), t);
+
+        drawInfoCard(ctx, 44, 348, 680, '3 క్లాకులు, 1 రహస్యం', 'అస్సాం (+6:30) · ఇండియా (+5:30) · నేపాల్ (+5:45)', 'Time Series Complete!', PAL.navy, a);
+      } else {
+        const p4a = eo(seg(t, 130.87, 131.6));
+        drawSplitFlapHUD(ctx, 'తదుపరి · PART 4', 'SUBSEA INTERNET CABLES', ['P', 'T', '-', '0', '4'], 'NEXT', 'సముద్రం అడుగునుంచి ఇంటర్నెట్ ఎలా వస్తుంది?', p4a);
+
+        drawSubseaCables(proj, t, p4a);
+        drawPin(proj, PT_MUMBAI, 'ముంబై ల్యాండింగ్', 'Subsea Cables Hub', PAL.teal, p4a * eo(seg(t, 132.5, 133.5)), t);
+        drawPin(proj, PT_CHENNAI, 'చెన్నై ల్యాండింగ్', 'Deep Ocean Fiber', '#0284C7', p4a * eo(seg(t, 133.5, 134.5)));
+
+        drawInfoCard(ctx, 44, 348, 720, 'PART 4 · ఇంటర్నెట్?', 'సముద్రాల అడుగున కేబుల్స్ రహస్యం!', 'Comment PART4 & Follow @dotwhyfolio', PAL.teal, p4a);
+      }
+    }
+
+    // Burned-in Telugu subtitle pill in IG lower safe zone (y = 1365)
+    drawSubtitlePill(ctx, t, window.CUES);
+  };
+
+  window.TEXTS = function(t) {
+    const c = (window.CUES || []).find(q => t >= q.t0 && t <= q.t1);
+    return { t: Number(t.toFixed(2)), subtitle: c ? c.text : '' };
+  };
+
+  // Pre-warm fonts before signaling ready
+  Promise.resolve(document.fonts && document.fonts.ready).then(() => {
+    window.render(0);
+    window.READY = true;
+  });
+})();
+</script>
+</body>
+</html>

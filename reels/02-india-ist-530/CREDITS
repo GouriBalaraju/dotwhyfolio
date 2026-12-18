@@ -1,0 +1,6 @@
+# Credits — Curio Telugu | Reel 2
+
+- **Map Geography:** Natural Earth 1:50m Cultural Vectors (`ne_50m_admin_0_countries`), Public Domain (CC0).
+- **Voiceover Audio:** User-provided Telugu narration (`assets/voiceover.wav`).
+- **Fonts:** macOS System Telugu & Latin typography (`Kohinoor Telugu`, `Telugu Sangam MN`, system sans).
+- **Rendering & Foley Pipeline:** Lemo-Opuscar (`core/render/`, `core/audio/sfx.py`), MIT / CC-BY-NC-4.0.

@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face { font-family: 'Ramabhadra'; src: url('assets/fonts/Ramabhadra-Regular.ttf') format('truetype'); }
+  @font-face { font-family: 'NotoSansTelugu'; src: url('assets/fonts/NotoSansTelugu.ttf') format('truetype'); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1920px; overflow: hidden; background: #FAF7F0; }
+  canvas { position: absolute; inset: 0; width: 1080px; height: 1920px; display: block; }
+</style>
+</head>
+<body>
+<canvas id="gl" width="1080" height="1920"></canvas>
+<canvas id="hud" width="1080" height="1920"></canvas>
+
+<script src="assets/ap_districts_28.js"></script>
+<script src="assets/curio_ui.js"></script>
+<script src="assets/dotwhy_avatar.js"></script>
+<script src="assets/voice_env.js"></script>
+<script src="assets/cues.js"></script>
+
+<script type="module">
+import * as THREE from '/node_modules/three/build/three.module.min.js';
+
+const W = 1080, H = 1920;
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud');
+const ctx = hudCanvas.getContext('2d');
+
+window.DUR = 39.2;
+window.READY = false;
+
+// --- Coordinate projection: AP Center (80.35E, 16.05N) -> Three.js X/Z plane ---
+const AP_LON = 80.35, AP_LAT = 16.05;
+const COS_LAT = Math.cos(AP_LAT * Math.PI / 180);
+const MAP_SCALE = 1.65;
+function lonLatToXZ(lon, lat) {
+  const x = (lon - AP_LON) * COS_LAT * MAP_SCALE;
+  const z = -(lat - AP_LAT) * MAP_SCALE; // north = -Z in Three.js
+  return [x, z];
+}
+
+// --- Three.js Renderer, Scene & Lighting (following threejs-lighting skill) ---
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(36, W / H, 0.1, 200);
+camera.position.set(0, 12, 14);
+camera.lookAt(0, 0, 0);
+
+// Warm architectural studio lighting
+const hemi = new THREE.HemisphereLight(0xFFFDF8, 0xD6C7B2, 1.35);
+scene.add(hemi);
+
+const dirLight = new THREE.DirectionalLight(0xFFF5E6, 2.2);
+dirLight.position.set(8, 16, 9);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.set(2048, 2048);
+dirLight.shadow.camera.near = 1;
+dirLight.shadow.camera.far = 45;
+dirLight.shadow.camera.left = -10;
+dirLight.shadow.camera.right = 10;
+dirLight.shadow.camera.top = 10;
+dirLight.shadow.camera.bottom = -10;
+dirLight.shadow.bias = -0.0005;
+scene.add(dirLight);
+
+const rimLight = new THREE.DirectionalLight(0x38BDF8, 0.65);
+rimLight.position.set(-9, 7, -8);
+scene.add(rimLight);
+
+// Ground architectural drafting table plane + subtle grid
+const tableGeo = new THREE.PlaneGeometry(45, 45);
+const tableMat = new THREE.ShadowMaterial({ opacity: 0.14 });
+const table = new THREE.Mesh(tableGeo, tableMat);
+table.rotation.x = -Math.PI / 2;
+table.position.y = -0.02;
+table.receiveShadow = true;
+scene.add(table);
+
+const grid = new THREE.GridHelper(32, 32, 0xC9B99F, 0xE6DBC8);
+grid.position.y = -0.015;
+grid.material.opacity = 0.5;
+grid.material.transparent = true;
+scene.add(grid);
+
+// --- Region Palette ---
+const REGION_COLORS = {
+  'North Andhra': 0x2E7D5B,
+  'Godavari':     0x0F766E,
+  'Coastal AP':   0xB45309,
+  'Rayalaseema':  0xC2410C,
+};
+
+// Sort districts north-to-south (lat desc) so cascade pop-up sweeps dramatically from Srikakulam -> Rayalaseema!
+const DISTS = [...window.AP_DISTRICTS_28].sort((a, b) => b.cy - a.cy);
+const districtEntries = [];
+const mapGroup = new THREE.Group();
+scene.add(mapGroup);
+
+// Build extruded 3D mesh per district
+DISTS.forEach((d, idx) => {
+  const grp = new THREE.Group();
+  const baseColor = new THREE.Color(REGION_COLORS[d.region] || 0xD97706);
+  const mat = new THREE.MeshStandardMaterial({
+    color: baseColor,
+    roughness: 0.42,
+    metalness: 0.08,
+  });
+  const edgeMat = new THREE.LineBasicMaterial({
+    color: 0xFFFDF8,
+    transparent: true,
+    opacity: 0.65,
+  });
+
+  // Height varies subtly by tourist count so major hubs rise higher!
+  const targetH = 0.28 + Math.min(0.42, d.count * 0.018);
+
+  d.polys.forEach(ring => {
+    if (ring.length < 3) return;
+    const pts2d = ring.map(([lon, lat]) => {
+      const [x, z] = lonLatToXZ(lon, lat);
+      // Shape is in XY, rotated -PI/2 around X -> Y becomes -Z, so pass -z as shapeY
+      return new THREE.Vector2(x, -z);
+    });
+    const shape = new THREE.Shape(pts2d);
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: 1.0, // scale Y cleanly in animation
+      bevelEnabled: true,
+      bevelThickness: 0.03,
+      bevelSize: 0.025,
+      bevelSegments: 2,
+    });
+    geo.rotateX(-Math.PI / 2);
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    grp.add(mesh);
+
+    // Top rim border line for razor-sharp district separation
+    const edges = new THREE.EdgesGeometry(geo, 32);
+    const line = new THREE.LineSegments(edges, edgeMat);
+    grp.add(line);
+  });
+
+  // Pop-in order 0..27 across first 5.2s so 28/28 land cleanly inside hook!
+  const delay = 0.25 + (idx / 27) * 4.85;
+  mapGroup.add(grp);
+  districtEntries.push({ data: d, grp, mat, baseColor, targetH, delay, isNandyal: d.name === 'Nandyal' });
+});
+
+// --- Modern 3D Tourist Beacon Pins synced to exact spoken landmarks! ---
+const LANDMARKS = [
+  { name: 'Araku Valley & Borra Caves', sub: 'Alluri Sitarama Raju • 17 Spots', lon: 82.87, lat: 18.28, tOn: 16.9, color: 0x10B981 },
+  { name: 'Konaseema Backwaters',       sub: 'Dindi • Antarvedi • 12 Spots',    lon: 81.98, lat: 16.58, tOn: 19.6, color: 0x14B8A6 },
+  { name: 'Visakhapatnam Coast',        sub: 'RK Beach • Submarine • 12 Spots', lon: 83.30, lat: 17.72, tOn: 20.9, color: 0x0EA5E9 },
+  { name: 'Tirumala & Srikalahasti',    sub: 'Tirupati • 20 Sacred Spots',      lon: 79.42, lat: 13.65, tOn: 21.8, color: 0xEA580C },
+  { name: 'Gandikota Canyon',           sub: 'YSR Kadapa • 12 Spots',           lon: 78.28, lat: 14.81, tOn: 22.8, color: 0xEF4444 },
+];
+
+// 12 micro beacons clustered across Nandyal District (25 Places)
+const NANDYAL_SPOTS = [
+  { label: 'Belum Caves', lon: 78.11, lat: 15.10 },
+  { label: 'Yaganti Temple', lon: 78.14, lat: 15.35 },
+  { label: 'Mahanandi', lon: 78.63, lat: 15.47 },
+  { label: 'Ahobilam', lon: 78.72, lat: 15.13 },
+  { label: 'Srisailam', lon: 78.87, lat: 16.07 },
+  { label: 'Banaganapalli', lon: 78.23, lat: 15.32 },
+  { label: 'Nava Nandis', lon: 78.48, lat: 15.48 },
+];
+
+function makePinMesh(hexColor, radius = 0.11, height = 1.15) {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({
+    color: hexColor,
+    emissive: hexColor,
+    emissiveIntensity: 0.45,
+    roughness: 0.25,
+  });
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.26, radius * 0.15, height, 12), mat);
+  stem.position.y = height * 0.5;
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(radius, 18, 18), mat);
+  orb.position.y = height;
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(radius * 1.1, radius * 1.75, 24),
+    new THREE.MeshBasicMaterial({ color: hexColor, side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.03;
+  g.add(stem, orb, ring);
+  return { g, orb, ring, height };
+}
+
+const landmarkPins = LANDMARKS.map(lm => {
+  const [x, z] = lonLatToXZ(lm.lon, lm.lat);
+  const p = makePinMesh(lm.color, 0.12, 1.15);
+  p.g.position.set(x, 0.6, z);
+  mapGroup.add(p.g);
+  return { ...lm, ...p, x, z };
+});
+
+const nandyalPins = NANDYAL_SPOTS.map((sp, i) => {
+  const [x, z] = lonLatToXZ(sp.lon, sp.lat);
+  const p = makePinMesh(0xEA580C, 0.085, 0.78 + (i % 3) * 0.14);
+  p.g.position.set(x, 0.9, z);
+  mapGroup.add(p.g);
+  return { ...sp, ...p, x, z, idx: i };
+});
+
+// --- Helpers ---
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function easeOutBack(x) {
+  const c1 = 1.70158, c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+const CAM_KEYS = [
+  { t: 0.0,  px: -0.2, py: 15.2, pz: 16.0, lx: 0.0,  ly: 0.1, lz: 0.1 },
+  { t: 6.5,  px: -0.9, py: 14.0, pz: 14.6, lx: -0.1, ly: 0.2, lz: 0.0 },
+  { t: 16.8, px: 2.0,  py: 12.2, pz: 11.4, lx: 1.5,  ly: 0.35, lz: -1.4 }, // Alluri Araku & Vizag
+  { t: 21.0, px: 0.5,  py: 11.4, pz: 10.8, lx: 0.3,  ly: 0.35, lz: 0.2 },  // Konaseema -> Coastal
+  { t: 25.0, px: -2.0, py: 10.6, pz: 11.8, lx: -1.6, ly: 0.4,  lz: 2.0 },  // Tirupati & Kadapa
+  { t: 29.8, px: -3.2, py: 5.9,  pz: 6.5,  lx: -3.1, ly: 0.85, lz: 0.9 },  // Swoop LOCK onto Nandyal!
+  { t: 39.2, px: -2.7, py: 6.6,  pz: 7.1,  lx: -3.0, ly: 0.85, lz: 0.9 },
+];
+
+function evalCam3D(t) {
+  for (let i = 0; i < CAM_KEYS.length - 1; i++) {
+    const a = CAM_KEYS[i], b = CAM_KEYS[i + 1];
+    if (t >= a.t && t <= b.t) {
+      const u = (t - a.t) / Math.max(0.001, b.t - a.t);
+      const s = u * u * (3 - 2 * u);
+      return {
+        px: lerp(a.px, b.px, s), py: lerp(a.py, b.py, s), pz: lerp(a.pz, b.pz, s),
+        lx: lerp(a.lx, b.lx, s), ly: lerp(a.ly, b.ly, s), lz: lerp(a.lz, b.lz, s),
+      };
+    }
+  }
+  return CAM_KEYS[CAM_KEYS.length - 1];
+}
+
+function projectToScreen(vec3) {
+  const v = vec3.clone().project(camera);
+  return [(v.x * 0.5 + 0.5) * W, (-v.y * 0.5 + 0.5) * H, v.z];
+}
+
+// Real speech amplitude envelope extracted directly from voiceover.wav (30 fps)
+function speechAmpAt(t) {
+  const env = window.VOICE_ENV || [];
+  const idx = Math.floor(t * 30);
+  if (idx >= 0 && idx < env.length) return env[idx];
+  return 0;
+}
+
+function renderScene(t) {
+  // 1. Update camera
+  const c = evalCam3D(t);
+  camera.position.set(c.px, c.py, c.pz);
+  camera.lookAt(c.lx, c.ly, c.lz);
+  camera.updateMatrixWorld();
+
+  // Subtle ambient rotation after lock-in (synced to 26.0s Nandyal transition!)
+  const focusNandyal = clamp((t - 26.0) / 2.2, 0, 1);
+
+  // 2. Animate 28 Districts popping up
+  let poppedCount = 0;
+  let placesShown = 0;
+  districtEntries.forEach(entry => {
+    const p = clamp((t - entry.delay) / 0.85, 0, 1);
+    if (p > 0.05) {
+      poppedCount++;
+      placesShown += Math.round(entry.data.count * clamp(p * 1.4, 0, 1));
+    }
+    const spring = p <= 0 ? 0.001 : easeOutBack(p);
+    let h = entry.targetH * spring;
+
+    // Day 1 Highlight: Nandyal rises tall while others dim gently
+    if (focusNandyal > 0) {
+      if (entry.isNandyal) {
+        h = lerp(h, 1.32, focusNandyal);
+        entry.mat.color.copy(entry.baseColor).lerp(new THREE.Color(0xEA580C), focusNandyal);
+        entry.mat.emissive.setHex(0xEA580C);
+        entry.mat.emissiveIntensity = 0.28 * focusNandyal;
+      } else {
+        h = lerp(h, entry.targetH * 0.65, focusNandyal);
+        entry.mat.color.copy(entry.baseColor).lerp(new THREE.Color(0xD8CEBC), focusNandyal * 0.72);
+        entry.mat.emissiveIntensity = 0;
+      }
+    } else {
+      entry.mat.color.copy(entry.baseColor);
+      entry.mat.emissiveIntensity = 0;
+    }
+
+    entry.grp.scale.set(1, Math.max(0.001, h), 1);
+  });
+
+  // 3. Animate Regional Tourist Pins (hide cleanly when Nandyal takes over)
+  landmarkPins.forEach(pin => {
+    const appear = clamp((t - pin.tOn) / 0.5, 0, 1);
+    const fadeOut = 1 - clamp((t - 26.5) / 1.0, 0, 1);
+    const s = easeOutBack(appear) * fadeOut;
+    pin.g.visible = s > 0.02;
+    pin.g.scale.setScalar(Math.max(0.001, s));
+    pin.orb.position.y = pin.height + Math.sin(t * 3 + pin.x) * 0.05;
+    pin.ring.scale.setScalar(1 + (t * 0.8 % 1) * 0.8);
+  });
+
+  // 4. Animate Nandyal 25-Place Burst Pins (t >= 26.6s)
+  nandyalPins.forEach(pin => {
+    const p = clamp((t - (26.6 + pin.idx * 0.25)) / 0.45, 0, 1);
+    pin.g.visible = p > 0.02;
+    pin.g.scale.setScalar(Math.max(0.001, easeOutBack(p)));
+    pin.g.position.y = 1.32;
+    pin.orb.position.y = pin.height + Math.sin(t * 4 + pin.idx) * 0.04;
+  });
+
+  renderer.render(scene, camera);
+
+  // --- 5. HUD & Editorial Chrome Layer (Canvas 2D) ---
+  ctx.clearRect(0, 0, W, H);
+
+  // Top Header Bar
+  ctx.save();
+  ctx.fillStyle = '#181A1F';
+  ctx.beginPath(); ctx.roundRect(48, 62, 470, 56, 28); ctx.fill();
+  ctx.fillStyle = '#EA580C';
+  ctx.beginPath(); ctx.arc(82, 90, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#FAF7F0';
+  ctx.font = '800 22px system-ui, sans-serif';
+  ctx.fillText('@DOTWHYFOLIO  |  AP 3D SERIES', 108, 98);
+
+  // Live District Counter Pill (Top-Right)
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.strokeStyle = 'rgba(24,26,31,0.12)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.roundRect(650, 62, 382, 56, 28); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#181A1F';
+  ctx.font = '800 21px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`${Math.min(28, poppedCount)}/28 DISTRICTS  •  ${Math.min(228, placesShown)}/228`, 841, 97);
+  ctx.restore();
+
+  // Full-Width Split-Flap HUD Strip (y=134..268 — zero overlap between Telugu title and tiles)
+  const hudTitleTe = focusNandyal > 0.5 ? 'డే 1: నంద్యాల జిల్లా (25 ప్రదేశాలు)' : '28 రోజులు • 28 జిల్లాలు • AP';
+  const hudSubEn = focusNandyal > 0.5 ? 'STARTING TOMORROW • RAYALASEEMA' : '228 REAL PLACES • 1 DISTRICT PER DAY';
+  const chars = focusNandyal > 0.5 ? ['D', 'A', 'Y', '0', '1'] : String(Math.min(228, placesShown)).padStart(3, '0').split('');
+  const suffix = focusNandyal > 0.5 ? 'NDL' : '28D';
+  const hudAccent = focusNandyal > 0.5 ? '#EA580C' : '#0F766E';
+  const hudTag = focusNandyal > 0.5 ? 'DAY 1 FLAGSHIP • 25 WONDERS' : 'EVERY DISTRICT ON REAL 3D MAP';
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(24,26,31,0.18)';
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetY = 8;
+  ctx.fillStyle = '#182235';
+  ctx.beginPath(); ctx.roundRect(48, 134, 984, 132, 22); ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 32px Ramabhadra, NotoSansTelugu, system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(hudTitleTe, 76, 184);
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '700 18px system-ui, sans-serif';
+  ctx.fillText(hudSubEn, 76, 214);
+
+  ctx.fillStyle = hudAccent === '#EA580C' ? '#FDBA74' : '#5EEAD4';
+  ctx.font = '800 17px system-ui, sans-serif';
+  ctx.fillText(hudTag, 76, 246);
+
+  // Split-flap tiles cleanly pinned to right side (x=660..984)
+  const tileW = 46, tileH = 62, gap = 8;
+  const startX = 1004 - (chars.length * (tileW + gap) + 74);
+  chars.forEach((ch, i) => {
+    const tx = startX + i * (tileW + gap);
+    const ty = 164;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath(); ctx.roundRect(tx, ty, tileW, tileH, 9); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.12)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(tx, ty + tileH / 2); ctx.lineTo(tx + tileW, ty + tileH / 2); ctx.stroke();
+    ctx.fillStyle = '#14161B';
+    ctx.font = '900 34px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(ch, tx + tileW / 2, ty + 43);
+  });
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '800 22px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(suffix, startX + chars.length * (tileW + gap) + 8, 203);
+  ctx.restore();
+
+  // Project 3D Floating Tourist Labels onto HUD!
+  landmarkPins.forEach(pin => {
+    if (!pin.g.visible || t < pin.tOn + 0.1 || t > 26.8) return;
+    const alpha = Math.min(1, (t - pin.tOn) * 2) * (1 - clamp((t - 25.8) / 0.9, 0, 1));
+    if (alpha <= 0.05) return;
+    const [sx, sy] = projectToScreen(new THREE.Vector3(pin.x, 1.9, pin.z));
+    if (sy < 300 || sy > 1320) return;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = '800 20px system-ui, sans-serif';
+    const bw = Math.max(ctx.measureText(pin.name).width, ctx.measureText(pin.sub).width * 0.85) + 34;
+    const bx = clamp(sx - bw / 2, 48, W - bw - 48);
+    const by = sy - 68;
+    ctx.fillStyle = 'rgba(20, 22, 28, 0.90)';
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, 56, 14); ctx.fill();
+    ctx.strokeStyle = '#' + pin.color.toString(16).padStart(6, '0');
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'left';
+    ctx.fillText(pin.name, bx + 16, by + 25);
+    ctx.fillStyle = '#FDBA74';
+    ctx.font = '700 15px system-ui, sans-serif';
+    ctx.fillText(pin.sub, bx + 16, by + 46);
+    ctx.restore();
+  });
+
+  // Project Nandyal Day 1 Labels when zoomed onto Rayalaseema!
+  if (focusNandyal > 0.65) {
+    const a = clamp((focusNandyal - 0.65) / 0.35, 0, 1);
+    nandyalPins.slice(0, 5).forEach((pin, i) => {
+      if (!pin.g.visible) return;
+      const [sx, sy] = projectToScreen(new THREE.Vector3(pin.x, 2.35, pin.z));
+      if (sy < 320 || sy > 1320) return;
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.font = '800 18px system-ui, sans-serif';
+      const bw = ctx.measureText(pin.label).width + 26;
+      const bx = clamp(sx - bw / 2 + (i % 2 ? 32 : -32), 48, W - bw - 48);
+      const by = sy - 20 - (i % 2) * 28;
+      ctx.fillStyle = 'rgba(234, 88, 12, 0.94)';
+      ctx.beginPath(); ctx.roundRect(bx, by, bw, 34, 10); ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'left';
+      ctx.fillText(pin.label, bx + 13, by + 23);
+      ctx.restore();
+    });
+  }
+
+  // Bottom-Right Safe-Zone Stylized @dotwhyfolio Guide Avatar (cx=860, cy=1175, r=96)
+  window.DotWhyAvatar.draw(ctx, 860, 1175, 96, t, speechAmpAt(t), {
+    label: '@DOTWHYFOLIO',
+    accent: focusNandyal > 0.5 ? '#EA580C' : '#0F766E',
+  });
+
+  // Tenglish Subtitle Pill (y=1365 safe zone)
+  window.CurioUI.drawSubtitlePill(ctx, t, window.CUES);
+
+  // Bottom Editorial Info Card (y=1665..1839 safe zone)
+  let cardTitle = '28 రోజులు • 28 జిల్లాలు';
+  let cardTe = 'రోజుకో జిల్లా... నిజమైన చరిత్ర & ఫ్యాక్ట్స్!';
+  let cardEn = 'AP 3D TOUR SERIES  •  228 DESTINATIONS';
+  let cardAcc = '#0F766E';
+  if (t >= 14 && t < 27) {
+    cardTitle = 'అరకు నుంచి గండికోట దాకా!';
+    cardTe = 'కోనసీమ • విశాఖ • తిరుపతి • రాయలసీమ';
+    cardEn = 'ALL 4 REGIONS  •  MODERN 3D MAP WALKTHROUGH';
+    cardAcc = '#B45309';
+  } else if (t >= 27) {
+    cardTitle = 'DAY 1: నంద్యాల జిల్లా!';
+    cardTe = 'అహోబిలం • బెలుం • మహానంది • శ్రీశైలం • యాగంటి';
+    cardEn = '25 PLACES IN DAY 1  •  COMMENT YOUR DISTRICT';
+    cardAcc = '#EA580C';
+  }
+  window.CurioUI.drawInfoCard(ctx, 54, H - 255, W - 108, cardTitle, cardTe, cardEn, cardAcc, 1);
+}
+
+window.render = (t) => { renderScene(clamp(t, 0, window.DUR)); };
+document.fonts.ready.then(() => {
+  window.render(0);
+  window.READY = true;
+});
+</script>
+</body>
+</html>
